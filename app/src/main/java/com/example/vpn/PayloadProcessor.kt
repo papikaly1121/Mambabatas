@@ -29,29 +29,37 @@ object PayloadProcessor {
             when (payload.protocol) {
                 PayloadProtocol.HTTP_INJECT_WS, PayloadProtocol.SSL_INJECT_WS ->
                     "GET / HTTP/1.1[crlf]Host: [host][crlf]Upgrade: websocket[crlf]Connection: Upgrade[crlf][crlf]"
-                PayloadProtocol.SSL_DIRECT, PayloadProtocol.HTTP_DIRECT ->
+                PayloadProtocol.SSL_DIRECT, PayloadProtocol.OVPN_DIRECT ->
                     "CONNECT [host_port] [protocol][crlf]Host: [host][crlf][crlf]"
                 else ->
                     "CONNECT [host_port] [protocol][crlf]Host: [host][crlf]Connection: Keep-Alive[crlf][crlf]"
             }
         }
 
-        val expanded = baseTemplate
+        val rotatedTemplate = Regex("\\[rotate=([^\\]]+)]", RegexOption.IGNORE_CASE)
+            .replace(baseTemplate) { match ->
+                val choices = match.groupValues[1].split(";", ",").map { it.trim() }.filter { it.isNotEmpty() }
+                if (choices.isEmpty()) effectiveHost else choices.first()
+            }
+
+        val expanded = rotatedTemplate
             .replace("[host_port]", "$effectiveHost:$activePort", ignoreCase = true)
             .replace("[host]", effectiveHost, ignoreCase = true)
             .replace("[port]", activePort.toString(), ignoreCase = true)
-            .replace("[sni]", effectiveHost, ignoreCase = true)
+            .replace("[sni]", server.obfs.ifBlank { effectiveHost }, ignoreCase = true)
+            .replace("[ssh]", "$effectiveHost:$activePort", ignoreCase = true)
             .replace("[protocol]", "HTTP/1.1", ignoreCase = true)
             .replace("[ua]", DEFAULT_UA, ignoreCase = true)
             .replace("[raw]", "CONNECT $effectiveHost:$activePort HTTP/1.1", ignoreCase = true)
             .replace("[netdata]", "CONNECT $effectiveHost:$activePort HTTP/1.1", ignoreCase = true)
+            .replace("[crlf*2]", "\r\n\r\n", ignoreCase = true)
             .replace("[crlf]", "\r\n", ignoreCase = true)
             .replace("[lfcr]", "\r\n", ignoreCase = true)
             .replace("[cr]", "\r", ignoreCase = true)
             .replace("[lf]", "\n", ignoreCase = true)
 
         val rawSegments = expanded
-            .split(Regex("\\[(delay_split|split)]", RegexOption.IGNORE_CASE))
+            .split(Regex("\\[(delay_split|instant_split|splitNoDelay|delay|split)]", RegexOption.IGNORE_CASE))
             .map { it.trimEnd() }
             .filter { it.isNotEmpty() }
             .ifEmpty { listOf("CONNECT $effectiveHost:$activePort HTTP/1.1\r\nHost: $effectiveHost\r\n\r\n") }

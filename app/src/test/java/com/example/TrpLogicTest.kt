@@ -1,15 +1,20 @@
 package com.example
 
+import com.example.model.AppSettings
+import com.example.model.DnsMode
 import com.example.model.InjectionMethod
 import com.example.model.PayloadProfile
 import com.example.model.PayloadProtocol
+import com.example.model.PayloadServerProtocol
 import com.example.model.QueryMode
 import com.example.model.ServerProfile
 import com.example.model.ServerProtocol
 import com.example.model.SplitMode
 import com.example.ui.screens.buildGeneratedPayload
+import com.example.vpn.OpenVpnConfigBuilder
 import com.example.vpn.PayloadProcessor
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -21,7 +26,7 @@ class TrpLogicTest {
             id = "s1",
             name = "Dual Node",
             hostExpression = "server1~server2:8080~10.0.0.5",
-            serverProtocol = ServerProtocol.OVPN3,
+            serverProtocol = ServerProtocol.OVPN_TCP,
             port1 = 1194,
             port2 = 443
         )
@@ -64,7 +69,7 @@ class TrpLogicTest {
             id = "s2",
             name = "Edge Node",
             hostExpression = "edge1.example.com~edge2.example.com",
-            serverProtocol = ServerProtocol.SSH,
+            serverProtocol = ServerProtocol.OVPN_TCP,
             port1 = 1194,
             port2 = 443
         )
@@ -89,5 +94,95 @@ class TrpLogicTest {
         assertTrue(raw.contains("Connection: Upgrade\r\n"))
         assertTrue(raw.endsWith("\r\n\r\n"))
         assertTrue(processed.appliedFixes.isNotEmpty())
+    }
+
+    @Test
+    fun `payload processor handles rotate sni and instant split tags`() {
+        val server = ServerProfile(
+            id = "s3",
+            name = "WS TLS",
+            hostExpression = "vpn.example.com",
+            serverProtocol = ServerProtocol.OVPN3,
+            port2 = 443,
+            obfs = "cdn.example.net"
+        )
+        val payload = PayloadProfile(
+            id = "p2",
+            name = "CDN Split",
+            protocol = PayloadProtocol.SSL_INJECT_WS,
+            template = "GET / HTTP/1.1[crlf]Host: [rotate=bug1.net;bug2.net][crlf]X-SNI: [sni][instant_split]CONNECT [ssh] HTTP/1.1[crlf][crlf]",
+            autoReplace = true
+        )
+
+        val processed = PayloadProcessor.processPayload(
+            payload = payload,
+            server = server,
+            activeHost = "vpn.example.com",
+            activePort = 443,
+            autoReplaceFixed = true
+        )
+
+        assertEquals(2, processed.segments.size)
+        assertTrue(processed.segments[0].contains("Host: bug1.net\r\n"))
+        assertTrue(processed.segments[0].contains("X-Sni: cdn.example.net"))
+        assertTrue(processed.segments[1].startsWith("CONNECT vpn.example.com:443 HTTP/1.1"))
+    }
+
+    @Test
+    fun `openvpn config builder generates direct udp config and tcp proxy config cleanly`() {
+        val udpServer = ServerProfile(
+            id = "s4",
+            name = "UDP Direct",
+            hostExpression = "ovpn.example.com",
+            serverProtocol = ServerProtocol.OVPN_UDP,
+            port1 = 1194,
+            port2 = 443,
+            useCustomCert = true,
+            customCert = "-----BEGIN CERTIFICATE-----\nTESTCERT\n-----END CERTIFICATE-----",
+            username = "alice",
+            password = "secret"
+        )
+        val directPayload = PayloadProfile(
+            id = "p3",
+            name = "Direct",
+            protocol = PayloadProtocol.OVPN_DIRECT,
+            serverProtocol = PayloadServerProtocol.OPENVPN_UDP,
+            dnsMode = DnsMode.CLOUDFLARE_DNS
+        )
+        val endpoint = udpServer.resolvedEndpoints().first()
+        val directBuilt = OpenVpnConfigBuilder.build(
+            server = udpServer,
+            payload = directPayload,
+            endpoint = endpoint,
+            settings = AppSettings(),
+            localHttpProxyPort = null
+        )
+
+        assertFalse(directBuilt.usesLocalHttpProxy)
+        assertTrue(directBuilt.configText.contains("proto udp"))
+        assertTrue(directBuilt.configText.contains("remote ovpn.example.com 1194"))
+        assertTrue(directBuilt.configText.contains("dhcp-option DNS 1.1.1.1"))
+        assertTrue(directBuilt.configText.contains("<ca>"))
+        assertTrue(directBuilt.configText.contains("auth-user-pass"))
+
+        val proxyPayload = PayloadProfile(
+            id = "p4",
+            name = "HTTP Inject",
+            protocol = PayloadProtocol.HTTP_PROXY_PAYLOAD,
+            serverProtocol = PayloadServerProtocol.OPENVPN_TCP,
+            template = "CONNECT [host_port] [protocol][crlf]Host: bug.example.net[crlf][crlf]"
+        )
+        val proxyBuilt = OpenVpnConfigBuilder.build(
+            server = udpServer.copy(serverProtocol = ServerProtocol.OVPN_TCP),
+            payload = proxyPayload,
+            endpoint = udpServer.copy(serverProtocol = ServerProtocol.OVPN_TCP).resolvedEndpoints().first(),
+            settings = AppSettings(),
+            localHttpProxyPort = 45123
+        )
+
+        assertTrue(proxyBuilt.usesLocalHttpProxy)
+        assertTrue(proxyBuilt.configText.contains("proto tcp-client"))
+        assertTrue(proxyBuilt.configText.contains("http-proxy 127.0.0.1 45123"))
+        assertFalse(proxyBuilt.useOvpn3Core)
     }
 }

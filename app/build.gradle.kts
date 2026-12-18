@@ -67,7 +67,7 @@ android {
     jniLibs {
       // Extract .so binaries to nativeLibraryDir with executable (r-xr-xr-x) permissions on Android 10-15+
       useLegacyPackaging = true
-      pickFirsts += listOf("**/libhev-socks5-tunnel.so", "**/libgojni.so")
+      pickFirsts += listOf("**/libovpn*.so", "**/libopenvpn*.so", "**/libopvpn*.so", "**/libjbcrypto.so")
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -131,9 +131,7 @@ dependencies {
   // implementation(libs.googleid)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
-  implementation("com.github.mwiede:jsch:0.2.21")
-  implementation("com.wgtunnel:hevtunnel:1.4.0")
-  implementation("io.github.toolshubofficial:libxray:26.6.27")
+  implementation("com.github.appstacks0:openvpn:1.0.9")
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)

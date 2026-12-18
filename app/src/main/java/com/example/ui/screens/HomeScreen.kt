@@ -152,7 +152,7 @@ fun HomeScreen(
                         letterSpacing = 1.5.sp
                     )
                     Text(
-                        text = "Custom Server & Payload Injector",
+                        text = "OpenVPN Protocol • Custom Payload",
                         color = TrpColors.TextMuted,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium

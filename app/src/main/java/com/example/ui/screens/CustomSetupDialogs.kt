@@ -102,15 +102,15 @@ fun AddServerDialog(
     var selectedCountryCode by remember { mutableStateOf(initial?.countryCode.orEmpty()) }
     var flagSearch by remember {
         mutableStateOf(
-            if (!initial?.countryName.isNullOrBlank()) {
-                "${initial?.flagEmoji()} ${initial?.countryName}"
+            if (initial != null && initial.countryName.isNotBlank()) {
+                "${initial.flagEmoji()} ${initial.countryName}"
             } else {
                 ""
             }
         )
     }
     var flagMenuExpanded by remember { mutableStateOf(false) }
-    var protocol by remember { mutableStateOf(initial?.serverProtocol ?: ServerProtocol.OVPN3) }
+    var protocol by remember { mutableStateOf(initial?.serverProtocol ?: ServerProtocol.OVPN_TCP) }
     var useCustomCert by remember { mutableStateOf(initial?.useCustomCert ?: false) }
     var customCert by remember { mutableStateOf(initial?.customCert.orEmpty()) }
     var port1Text by remember { mutableStateOf((initial?.port1 ?: 1194).toString()) }
@@ -218,7 +218,7 @@ fun AddServerDialog(
                                     hostExpr = ""
                                     selectedCountryCode = ""
                                     flagSearch = ""
-                                    protocol = ServerProtocol.OVPN3
+                                    protocol = ServerProtocol.OVPN_TCP
                                     useCustomCert = false
                                     customCert = ""
                                     port1Text = "1194"
@@ -410,7 +410,7 @@ fun AddServerDialog(
                     OutlinedTextField(
                         value = port1Text,
                         onValueChange = { port1Text = it.filter(Char::isDigit).take(5) },
-                        label = { Text("OVPN / UDP Port") },
+                        label = { Text("OVPN UDP Port") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = trpFieldColors(),
@@ -419,7 +419,7 @@ fun AddServerDialog(
                     OutlinedTextField(
                         value = port2Text,
                         onValueChange = { port2Text = it.filter(Char::isDigit).take(5) },
-                        label = { Text("SSL / SSH Port") },
+                        label = { Text("OVPN TCP / SSL Port") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = trpFieldColors(),
@@ -430,7 +430,7 @@ fun AddServerDialog(
                 OutlinedTextField(
                     value = obfs,
                     onValueChange = { obfs = it },
-                    label = { Text("Obfs") },
+                    label = { Text("Obfs / SNI Host") },
                     singleLine = true,
                     colors = trpFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -523,9 +523,9 @@ fun AddPayloadDialog(
 ) {
     var editingId by remember { mutableStateOf(initial?.id.orEmpty()) }
     var payloadName by remember { mutableStateOf(initial?.name.orEmpty()) }
-    var protocol by remember { mutableStateOf(initial?.protocol ?: PayloadProtocol.HTTP_PROXY_PAYLOAD) }
+    var protocol by remember { mutableStateOf(initial?.protocol ?: PayloadProtocol.OVPN_DIRECT) }
     var serverProtocol by remember {
-        mutableStateOf(initial?.serverProtocol ?: PayloadServerProtocol.OPENVPN)
+        mutableStateOf(initial?.serverProtocol ?: PayloadServerProtocol.OPENVPN_TCP)
     }
     var dnsMode by remember { mutableStateOf(initial?.dnsMode ?: DnsMode.NORMAL_DNS) }
     var payloadText by remember { mutableStateOf(initial?.template.orEmpty()) }
@@ -625,8 +625,8 @@ fun AddPayloadDialog(
                                     presetMenuExpanded = false
                                     editingId = ""
                                     payloadName = ""
-                                    protocol = PayloadProtocol.HTTP_PROXY_PAYLOAD
-                                    serverProtocol = PayloadServerProtocol.OPENVPN
+                                    protocol = PayloadProtocol.OVPN_DIRECT
+                                    serverProtocol = PayloadServerProtocol.OPENVPN_TCP
                                     dnsMode = DnsMode.NORMAL_DNS
                                     payloadText = ""
                                     proxyHost = ""
@@ -859,7 +859,7 @@ fun AddPayloadDialog(
                     OutlinedTextField(
                         value = proxyPort,
                         onValueChange = { proxyPort = it.filter(Char::isDigit).take(5) },
-                        label = { Text("Socks/Http Port") },
+                        label = { Text("HTTP Proxy Port") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = trpFieldColors(),

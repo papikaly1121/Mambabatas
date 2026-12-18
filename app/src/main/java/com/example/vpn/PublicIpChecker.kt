@@ -15,7 +15,7 @@ data class ExitIpResult(
 
 object PublicIpChecker {
 
-    suspend fun fetchPublicIp(socksPort: Int?): ExitIpResult? = withContext(Dispatchers.IO) {
+    suspend fun fetchPublicIp(socksPort: Int? = null, viaVpn: Boolean = false): ExitIpResult? = withContext(Dispatchers.IO) {
         val proxy = socksPort?.let { port ->
             Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
         } ?: Proxy.NO_PROXY
@@ -59,7 +59,10 @@ object PublicIpChecker {
             conn.useAndReadText()?.let { body ->
                 val ip = JSONObject(body).optString("ip")
                 if (ip.isNotBlank()) {
-                    ExitIpResult(ip = ip, detail = if (socksPort != null) "Verified via Tunnel" else "Direct Network")
+                    ExitIpResult(
+                        ip = ip,
+                        detail = if (socksPort != null || viaVpn) "Verified via OpenVPN" else "Direct Network"
+                    )
                 } else null
             }
         }.getOrNull()

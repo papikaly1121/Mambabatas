@@ -163,7 +163,7 @@ class TrpRepository(context: Context) {
                     countryName = obj.optString("countryName", ""),
                     serverProtocol = runCatching {
                         ServerProtocol.valueOf(obj.optString("serverProtocol"))
-                    }.getOrDefault(ServerProtocol.OVPN3),
+                    }.getOrDefault(ServerProtocol.OVPN_TCP),
                     useCustomCert = obj.optBoolean("useCustomCert", false),
                     customCert = obj.optString("customCert", ""),
                     port1 = obj.optInt("port1", 1194),
@@ -213,10 +213,10 @@ class TrpRepository(context: Context) {
                     name = obj.optString("name", "Custom Payload"),
                     protocol = runCatching {
                         PayloadProtocol.valueOf(obj.optString("protocol"))
-                    }.getOrDefault(PayloadProtocol.HTTP_PROXY_PAYLOAD),
+                    }.getOrDefault(PayloadProtocol.OVPN_DIRECT),
                     serverProtocol = runCatching {
                         PayloadServerProtocol.valueOf(obj.optString("serverProtocol"))
-                    }.getOrDefault(PayloadServerProtocol.OPENVPN),
+                    }.getOrDefault(PayloadServerProtocol.OPENVPN_TCP),
                     dnsMode = runCatching {
                         DnsMode.valueOf(obj.optString("dnsMode"))
                     }.getOrDefault(DnsMode.NORMAL_DNS),

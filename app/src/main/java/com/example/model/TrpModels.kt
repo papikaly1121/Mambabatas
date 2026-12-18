@@ -1,39 +1,32 @@
 package com.example.model
 
 enum class ServerProtocol(val label: String) {
-    OVPN3("OVPN3"),
-    SSH("SSH"),
-    UDP("UDP"),
-    UDP_PRO("UDP PRO"),
-    V2RAY("V2Ray")
+    OVPN_TCP("OpenVPN TCP"),
+    OVPN_UDP("OpenVPN UDP"),
+    OVPN3("OpenVPN 3")
 }
 
 enum class PayloadProtocol(val label: String) {
-    HTTP_DIRECT("HTTP DIRECT"),
+    OVPN_DIRECT("OPENVPN DIRECT"),
     HTTP_DIRECT_PAYLOAD("HTTP > DIRECT PAYLOAD"),
     HTTP_PROXY_PAYLOAD("HTTP PROXY > PAYLOAD"),
     SSL_DIRECT("SSL DIRECT"),
     SSL_DIRECT_PAYLOAD("SSL > DIRECT PAYLOAD"),
     SSL_PROXY_PAYLOAD("SSL PROXY > PAYLOAD"),
     HTTP_INJECT_WS("HTTP INJECT > WS"),
-    SSL_INJECT_WS("SSL INJECT > WS"),
-    UDP("UDP"),
-    UDP_PRO("UDP PRO"),
-    V2RAY("V2Ray"),
-    SLOW_DNS("Slow DNS")
+    SSL_INJECT_WS("SSL INJECT > WS")
 }
 
 enum class PayloadServerProtocol(val label: String) {
-    OPENVPN("OpenVPN"),
-    SSH("SSH")
+    OPENVPN_TCP("OpenVPN TCP"),
+    OPENVPN_UDP("OpenVPN UDP")
 }
 
 enum class DnsMode(val label: String) {
     NORMAL_DNS("Normal DNS"),
     CUSTOM_DNS("Custom DNS"),
     CLOUDFLARE_DNS("Cloudflare DNS (1.1.1.1)"),
-    GOOGLE_DNS("Google DNS (8.8.8.8)"),
-    SLOW_DNS("Slow DNS")
+    GOOGLE_DNS("Google DNS (8.8.8.8)")
 }
 
 enum class SplitMode(val label: String) {
@@ -102,7 +95,7 @@ data class ServerProfile(
     val hostExpression: String,
     val countryCode: String = "",
     val countryName: String = "",
-    val serverProtocol: ServerProtocol = ServerProtocol.OVPN3,
+    val serverProtocol: ServerProtocol = ServerProtocol.OVPN_TCP,
     val useCustomCert: Boolean = false,
     val customCert: String = "",
     val port1: Int = 1194,
@@ -113,10 +106,8 @@ data class ServerProfile(
 ) {
     val primaryPort: Int
         get() = when (serverProtocol) {
-            ServerProtocol.OVPN3 -> if (port2 > 0) port2 else port1
-            ServerProtocol.SSH -> if (port2 > 0) port2 else 22
-            ServerProtocol.UDP, ServerProtocol.UDP_PRO -> if (port1 > 0) port1 else port2
-            ServerProtocol.V2RAY -> if (port2 > 0) port2 else 443
+            ServerProtocol.OVPN_UDP -> if (port1 > 0) port1 else port2
+            ServerProtocol.OVPN_TCP, ServerProtocol.OVPN3 -> if (port2 > 0) port2 else port1
         }
 
     fun flagEmoji(): String {
@@ -152,8 +143,8 @@ data class ServerProfile(
 data class PayloadProfile(
     val id: String,
     val name: String,
-    val protocol: PayloadProtocol = PayloadProtocol.HTTP_PROXY_PAYLOAD,
-    val serverProtocol: PayloadServerProtocol = PayloadServerProtocol.OPENVPN,
+    val protocol: PayloadProtocol = PayloadProtocol.OVPN_DIRECT,
+    val serverProtocol: PayloadServerProtocol = PayloadServerProtocol.OPENVPN_TCP,
     val dnsMode: DnsMode = DnsMode.NORMAL_DNS,
     val template: String = "",
     val proxyHost: String = "",
@@ -168,6 +159,7 @@ enum class LogLevel(val tag: String) {
     PAYLOAD("PAYLOAD"),
     HEADER("HEADER"),
     TUNNEL("TUNNEL"),
+    SUCCESS("SUCCESS"),
     WARN("WARN"),
     ERROR("ERROR")
 }
@@ -193,7 +185,7 @@ data class VpnUiState(
     val activeNodeHost: String = "",
     val activeNodeIndex: Int = 0,
     val totalNodes: Int = 0,
-    val statusMessage: String = "Add a Server & Payload to connect",
+    val statusMessage: String = "Add an OpenVPN Server & Payload to connect",
     val connectedSinceMs: Long = 0L,
     val rxBytes: Long = 0L,
     val txBytes: Long = 0L,
@@ -202,7 +194,7 @@ data class VpnUiState(
     val pingMs: Long = 0L,
     val lastFixedHeaderPreview: String = "",
     val appliedHeaderFixes: List<String> = emptyList(),
-    val localTunnelIp: String = "10.8.0.2",
+    val localTunnelIp: String = "tun0",
     val exitIp: String = "",
     val exitIpDetail: String = "",
     val isCheckingIp: Boolean = false

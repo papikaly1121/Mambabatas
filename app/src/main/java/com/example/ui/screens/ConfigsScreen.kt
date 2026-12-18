@@ -160,8 +160,8 @@ fun ConfigsScreen(
             if (activeSubTab == 0) {
                 if (servers.isEmpty()) {
                     EmptyConfigState(
-                        title = "No Servers Added Yet",
-                        subtitle = "Tap + Add Server to configure OVPN3, SSH, UDP, UDP PRO, or V2Ray servers with optional server1~server2 multi-IP rotation.",
+                        title = "No OpenVPN Servers Added Yet",
+                        subtitle = "Tap + Add Server to configure OpenVPN TCP, OpenVPN UDP, or OpenVPN 3 servers (with optional .ovpn config and server1~server2 multi-IP rotation).",
                         buttonText = "Add Server",
                         onAction = onAddServer
                     )
@@ -270,7 +270,7 @@ fun ConfigsScreen(
                 if (payloads.isEmpty()) {
                     EmptyConfigState(
                         title = "No Payloads Added Yet",
-                        subtitle = "Tap + Add Payload to choose a protocol (HTTP/SSL/WS/UDP/V2Ray/SlowDNS) and generate a custom payload.",
+                        subtitle = "Tap + Add Payload to choose an OpenVPN transport mode (Direct, HTTP Proxy, SSL/TLS, or WebSocket) and generate a custom payload.",
                         buttonText = "Add Payload",
                         onAction = onAddPayload
                     )

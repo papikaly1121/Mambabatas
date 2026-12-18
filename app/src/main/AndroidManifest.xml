@@ -2,8 +2,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <uses-sdk tools:overrideLibrary="com.wgtunnel.hevtunnel" />
-
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -11,6 +9,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:name=".TrpApplication"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -34,8 +33,9 @@
             </intent-filter>
         </activity>
 
+        <!-- OpenVPN core service (ics-openvpn) configured for Android 14+ Special Use FGS -->
         <service
-            android:name=".vpn.TrpVpnService"
+            android:name="de.blinkt.openvpn.core.OpenVPNService"
             android:exported="false"
             android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
@@ -44,8 +44,50 @@
             </intent-filter>
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Multi-protocol VPN tunnel and payload injection service" />
+                android:value="OpenVPN tunnel and custom payload injection service" />
         </service>
+
+        <service
+            android:name="de.blinkt.openvpn.core.OpenVPNStatusService"
+            android:exported="false" />
+
+        <activity
+            android:name="de.blinkt.openvpn.activities.DisconnectVPN"
+            android:autoRemoveFromRecents="true"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=".DisconnectVPN"
+            android:theme="@style/blinkt.dialog" />
+
+        <!-- Remove unused external API, boot receiver, and file provider from openvpn AAR -->
+        <service
+            android:name="de.blinkt.openvpn.api.ExternalOpenVPNService"
+            tools:node="remove" />
+        <activity
+            android:name="de.blinkt.openvpn.api.GrantPermissionsActivity"
+            tools:node="remove" />
+        <activity
+            android:name="de.blinkt.openvpn.api.ConfirmDialog"
+            tools:node="remove" />
+        <receiver
+            android:name="de.blinkt.openvpn.OnBootReceiver"
+            tools:node="remove" />
+        <activity
+            android:name="de.blinkt.openvpn.LaunchVPN"
+            tools:node="remove" />
+        <provider
+            android:name="de.blinkt.openvpn.FileProvider"
+            tools:node="remove" />
+        <activity
+            android:name="de.blinkt.openvpn.api.RemoteAction"
+            tools:node="remove" />
+        <activity-alias
+            android:name="appstacks.vpn.core.DisconnectVPN"
+            tools:node="remove" />
+        <activity-alias
+            android:name="appstacks.vpn.core.ConnectVPN"
+            tools:node="remove" />
     </application>
 
 </manifest>

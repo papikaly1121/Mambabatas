@@ -14,7 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 object TrpLogStore {
     private const val MAX_LOGS = 500
     private val seq = AtomicLong(1L)
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.US)
+    private val timeFormat = SimpleDateFormat("hh:mm:ss a", Locale.US)
 
     private val _logs = MutableStateFlow<List<VpnLogEntry>>(
         listOf(
@@ -22,7 +22,7 @@ object TrpLogStore {
                 id = 0L,
                 timestamp = timeFormat.format(Date()),
                 level = LogLevel.INFO,
-                message = "TRP Shield injector initialized. Select Server & Payload and tap Connect."
+                message = "TRP Shield OpenVPN engine ready. Select Server & Payload and tap Connect."
             )
         )
     )
@@ -44,6 +44,7 @@ object TrpLogStore {
     fun payload(msg: String) = log(LogLevel.PAYLOAD, msg)
     fun header(msg: String) = log(LogLevel.HEADER, msg)
     fun tunnel(msg: String) = log(LogLevel.TUNNEL, msg)
+    fun success(msg: String) = log(LogLevel.SUCCESS, msg)
     fun warn(msg: String) = log(LogLevel.WARN, msg)
     fun error(msg: String) = log(LogLevel.ERROR, msg)
 
@@ -53,6 +54,6 @@ object TrpLogStore {
     }
 
     fun exportText(): String = _logs.value.joinToString("\n") { entry ->
-        "[${entry.timestamp}] [${entry.level.tag}] ${entry.message}"
+        "[${entry.timestamp}]: ${entry.message}"
     }
 }

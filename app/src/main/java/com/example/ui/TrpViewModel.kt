@@ -1,8 +1,6 @@
 package com.example.ui
 
 import android.app.Application
-import android.content.Intent
-import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.TrpRepository
@@ -12,11 +10,11 @@ import com.example.model.PayloadProfile
 import com.example.model.ServerProfile
 import com.example.model.VpnLogEntry
 import com.example.model.VpnUiState
+import com.example.vpn.OpenVpnManager
 import com.example.vpn.PayloadProcessor
 import com.example.vpn.ProcessedPayload
 import com.example.vpn.PublicIpChecker
 import com.example.vpn.TrpLogStore
-import com.example.vpn.TrpVpnService
 import com.example.vpn.VpnEngineState
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +25,7 @@ import kotlinx.coroutines.launch
 class TrpViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository = TrpRepository(application)
+    private val openVpnManager = OpenVpnManager(application)
 
     val servers: StateFlow<List<ServerProfile>> = repository.servers
     val payloads: StateFlow<List<PayloadProfile>> = repository.payloads
@@ -107,7 +106,7 @@ class TrpViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMultiIpAutoRotate(enabled: Boolean) {
         repository.updateSettings { it.copy(multiIpAutoRotate = enabled) }
-        TrpLogStore.info("Multi-IP Auto Rotate ${if (enabled) "ENABLED" else "DISABLED"}")
+        TrpLogStore.info("Multi-IP Auto Rotation ${if (enabled) "ENABLED" else "DISABLED"}")
     }
 
     fun updateDns(primary: String, secondary: String) {
@@ -132,54 +131,18 @@ class TrpViewModel(application: Application) : AndroidViewModel(application) {
         val srv = selectedServer.value
         val pay = selectedPayload.value
         if (srv == null || pay == null) {
-            TrpLogStore.error("Add and select both a Server and a Payload before connecting.")
+            TrpLogStore.error("Add and select both an OpenVPN Server and a Payload before connecting.")
             return
         }
-        val cfg = settings.value
-        val app = getApplication<Application>()
-        val intent = Intent(app, TrpVpnService::class.java).apply {
-            action = TrpVpnService.ACTION_START
-            putExtra(TrpVpnService.EXTRA_SERVER_ID, srv.id)
-            putExtra(TrpVpnService.EXTRA_SERVER_NAME, srv.name)
-            putExtra(TrpVpnService.EXTRA_SERVER_SUBNAME, srv.subname)
-            putExtra(TrpVpnService.EXTRA_HOST_EXPR, srv.hostExpression)
-            putExtra(TrpVpnService.EXTRA_SERVER_PROTOCOL, srv.serverProtocol.name)
-            putExtra(TrpVpnService.EXTRA_PORT_1, srv.port1)
-            putExtra(TrpVpnService.EXTRA_PORT_2, srv.port2)
-            putExtra(TrpVpnService.EXTRA_OBFS, srv.obfs)
-            putExtra(TrpVpnService.EXTRA_USERNAME, srv.username)
-            putExtra(TrpVpnService.EXTRA_PASSWORD, srv.password)
-
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_ID, pay.id)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_NAME, pay.name)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_PROTOCOL, pay.protocol.name)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_SRV_PROTO, pay.serverProtocol.name)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_DNS_MODE, pay.dnsMode.name)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_TEMPLATE, pay.template)
-            putExtra(TrpVpnService.EXTRA_PROXY_HOST, pay.proxyHost)
-            putExtra(TrpVpnService.EXTRA_PROXY_PORT, pay.proxyPort)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_AUTO_REPLACE, pay.autoReplace)
-            putExtra(TrpVpnService.EXTRA_USE_DEFAULT_PROXY, pay.useDefaultProxy)
-            putExtra(TrpVpnService.EXTRA_PAYLOAD_INFO, pay.infoMessage)
-
-            putExtra(TrpVpnService.EXTRA_AUTO_REPLACE, cfg.autoReplaceHeaderFixed)
-            putExtra(TrpVpnService.EXTRA_MULTI_IP_ROTATE, cfg.multiIpAutoRotate)
-            putExtra(TrpVpnService.EXTRA_DNS_1, cfg.dnsPrimary)
-            putExtra(TrpVpnService.EXTRA_DNS_2, cfg.dnsSecondary)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            app.startForegroundService(intent)
-        } else {
-            app.startService(intent)
-        }
+        openVpnManager.connect(
+            server = srv,
+            payload = pay,
+            settings = settings.value
+        )
     }
 
     fun stopVpnConnection() {
-        val app = getApplication<Application>()
-        val intent = Intent(app, TrpVpnService::class.java).apply {
-            action = TrpVpnService.ACTION_STOP
-        }
-        app.startService(intent)
+        openVpnManager.disconnect()
         if (vpnState.value.phase == ConnectionPhase.ERROR) {
             VpnEngineState.resetToDisconnected("Ready")
         }
@@ -187,12 +150,11 @@ class TrpViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkExitIp() {
         val isConnected = vpnState.value.phase == ConnectionPhase.CONNECTED
-        val socksPort = if (isConnected) 10808 else null
         VpnEngineState.update { it.copy(isCheckingIp = true) }
         viewModelScope.launch {
-            val result = PublicIpChecker.fetchPublicIp(socksPort)
+            val result = PublicIpChecker.fetchPublicIp(socksPort = null, viaVpn = isConnected)
             if (result != null) {
-                val scopeLabel = if (isConnected) "Tunnel Exit IP" else "Direct Network IP"
+                val scopeLabel = if (isConnected) "OpenVPN Exit IP" else "Direct Network IP"
                 TrpLogStore.tunnel("$scopeLabel: ${result.ip} (${result.detail})")
                 VpnEngineState.update {
                     it.copy(
@@ -212,5 +174,10 @@ class TrpViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    override fun onCleared() {
+        openVpnManager.release()
+        super.onCleared()
     }
 }
