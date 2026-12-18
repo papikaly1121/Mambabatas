@@ -185,4 +185,22 @@ class TrpLogicTest {
         assertTrue(proxyBuilt.configText.contains("http-proxy 127.0.0.1 45123"))
         assertFalse(proxyBuilt.useOvpn3Core)
     }
+
+    @Test
+    fun `pending intent compat fix adds FLAG_IMMUTABLE when missing and preserves existing flags`() {
+        val flagMutable = 1 shl 25
+        val flagImmutable = 1 shl 26
+        val flagUpdateCurrent = 1 shl 27
+
+        val zeroFixed = com.example.vpn.PendingIntentCompatFix.ensureMutabilityFlag(0)
+        assertTrue((zeroFixed and flagImmutable) != 0)
+        assertTrue((zeroFixed and flagMutable) == 0)
+
+        val updateFixed = com.example.vpn.PendingIntentCompatFix.ensureMutabilityFlag(flagUpdateCurrent)
+        assertTrue((updateFixed and flagImmutable) != 0)
+        assertTrue((updateFixed and flagUpdateCurrent) != 0)
+
+        val alreadyMutable = com.example.vpn.PendingIntentCompatFix.ensureMutabilityFlag(flagMutable or flagUpdateCurrent)
+        assertEquals(flagMutable or flagUpdateCurrent, alreadyMutable)
+    }
 }

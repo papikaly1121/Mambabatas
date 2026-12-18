@@ -1,4 +1,13 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.FramesComputationMode
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 
 plugins {
   alias(libs.plugins.android.application)
@@ -154,4 +163,94 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
+}
+
+abstract class OpenVpnCompatAsmFactory : AsmClassVisitorFactory<InstrumentationParameters.None> {
+  override fun isInstrumentable(classData: ClassData): Boolean {
+    return classData.className.startsWith("de.blinkt.openvpn.") ||
+      classData.className.startsWith("appstacks.vpn.")
+  }
+
+  override fun createClassVisitor(
+    classContext: ClassContext,
+    nextClassVisitor: ClassVisitor
+  ): ClassVisitor {
+    return object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+      override fun visitMethod(
+        access: Int,
+        name: String?,
+        descriptor: String?,
+        signature: String?,
+        exceptions: Array<out String>?
+      ): MethodVisitor {
+        val nextMv = super.visitMethod(access, name, descriptor, signature, exceptions)
+        return object : MethodVisitor(Opcodes.ASM9, nextMv) {
+          override fun visitMethodInsn(
+            opcode: Int,
+            owner: String?,
+            mName: String?,
+            mDesc: String?,
+            isInterface: Boolean
+          ) {
+            if (opcode == Opcodes.INVOKESTATIC &&
+              owner == "android/app/PendingIntent" &&
+              (mName == "getActivity" || mName == "getActivities" ||
+                mName == "getService" || mName == "getBroadcast" ||
+                mName == "getForegroundService")
+            ) {
+              when (mDesc) {
+                "(Landroid/content/Context;ILandroid/content/Intent;I)Landroid/app/PendingIntent;",
+                "(Landroid/content/Context;I[Landroid/content/Intent;I)Landroid/app/PendingIntent;" -> {
+                  super.visitMethodInsn(
+                    Opcodes.INVOKESTATIC,
+                    "com/example/vpn/PendingIntentCompatFix",
+                    "ensureMutabilityFlag",
+                    "(I)I",
+                    false
+                  )
+                }
+                "(Landroid/content/Context;ILandroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;",
+                "(Landroid/content/Context;I[Landroid/content/Intent;ILandroid/os/Bundle;)Landroid/app/PendingIntent;" -> {
+                  super.visitInsn(Opcodes.SWAP)
+                  super.visitMethodInsn(
+                    Opcodes.INVOKESTATIC,
+                    "com/example/vpn/PendingIntentCompatFix",
+                    "ensureMutabilityFlag",
+                    "(I)I",
+                    false
+                  )
+                  super.visitInsn(Opcodes.SWAP)
+                }
+              }
+            } else if (opcode == Opcodes.INVOKEVIRTUAL &&
+              mName == "registerReceiver" &&
+              mDesc == "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;"
+            ) {
+              super.visitMethodInsn(
+                Opcodes.INVOKESTATIC,
+                "com/example/vpn/PendingIntentCompatFix",
+                "registerReceiverCompat",
+                "(Landroid/content/Context;Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+                false
+              )
+              return
+            }
+            super.visitMethodInsn(opcode, owner, mName, mDesc, isInterface)
+          }
+        }
+      }
+    }
+  }
+}
+
+androidComponents {
+  onVariants { variant ->
+    variant.instrumentation.transformClassesWith(
+      OpenVpnCompatAsmFactory::class.java,
+      InstrumentationScope.ALL
+    ) {}
+    variant.instrumentation.setAsmFramesComputationMode(
+      FramesComputationMode.COMPUTE_FRAMES_FOR_INSTRUMENTED_METHODS
+    )
+  }
 }

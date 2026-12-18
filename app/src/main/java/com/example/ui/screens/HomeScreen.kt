@@ -6,9 +6,12 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -70,7 +73,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -335,15 +340,35 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             val readyToConnect = selectedServer != null && selectedPayload != null
-            VpnPowerRingButton(
-                phase = vpnState.phase,
-                enabled = readyToConnect || vpnState.phase == ConnectionPhase.CONNECTED ||
-                    vpnState.phase == ConnectionPhase.CONNECTING,
-                onClick = onToggleConnect
-            )
+            val graphActive = vpnState.phase == ConnectionPhase.CONNECTING ||
+                vpnState.phase == ConnectionPhase.CONNECTED
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(216.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Live3dLineGraph(
+                    active = graphActive,
+                    phase = vpnState.phase,
+                    rxRateBps = vpnState.rxRateBps,
+                    txRateBps = vpnState.txRateBps,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("live_3d_line_graph")
+                )
+
+                VpnPowerRingButton(
+                    phase = vpnState.phase,
+                    enabled = readyToConnect || vpnState.phase == ConnectionPhase.CONNECTED ||
+                        vpnState.phase == ConnectionPhase.CONNECTING,
+                    onClick = onToggleConnect
+                )
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -943,6 +968,240 @@ private fun VpnPowerRingButton(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun Live3dLineGraph(
+    active: Boolean,
+    phase: ConnectionPhase,
+    rxRateBps: Long,
+    txRateBps: Long,
+    modifier: Modifier = Modifier
+) {
+    val sampleCount = 26
+    var rxSamples by remember { mutableStateOf(List(sampleCount) { 0f }) }
+    var txSamples by remember { mutableStateOf(List(sampleCount) { 0f }) }
+    var tick by remember { mutableLongStateOf(0L) }
+
+    val activationAlpha by animateFloatAsState(
+        targetValue = if (active) 1f else 0f,
+        animationSpec = tween(durationMillis = 550, easing = FastOutSlowInEasing),
+        label = "graphAlpha"
+    )
+
+    val inf = rememberInfiniteTransition(label = "graph3d")
+    val wavePhase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = (Math.PI * 2.0).toFloat(),
+        animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing)),
+        label = "wavePhase"
+    )
+
+    LaunchedEffect(active) {
+        if (!active) {
+            rxSamples = List(sampleCount) { 0f }
+            txSamples = List(sampleCount) { 0f }
+            tick = 0L
+        } else {
+            while (active) {
+                tick++
+                val rxNorm = when {
+                    rxRateBps > 0L -> (kotlin.math.ln(rxRateBps.toDouble() + 1.0) / 14.5).toFloat().coerceIn(0.18f, 1f)
+                    phase == ConnectionPhase.CONNECTING ->
+                        0.28f + 0.22f * kotlin.math.abs(kotlin.math.sin(tick * 0.65)).toFloat()
+                    else ->
+                        0.12f + 0.08f * kotlin.math.abs(kotlin.math.sin(tick * 0.45)).toFloat()
+                }
+                val txNorm = when {
+                    txRateBps > 0L -> (kotlin.math.ln(txRateBps.toDouble() + 1.0) / 13.5).toFloat().coerceIn(0.14f, 0.92f)
+                    phase == ConnectionPhase.CONNECTING ->
+                        0.20f + 0.18f * kotlin.math.abs(kotlin.math.cos(tick * 0.55)).toFloat()
+                    else ->
+                        0.09f + 0.06f * kotlin.math.abs(kotlin.math.cos(tick * 0.4)).toFloat()
+                }
+                rxSamples = (rxSamples.drop(1) + rxNorm)
+                txSamples = (txSamples.drop(1) + txNorm)
+                delay(420)
+            }
+        }
+    }
+
+    if (activationAlpha <= 0.01f) return
+
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val horizonY = h * 0.22f
+        val floorBottomY = h * 0.94f
+        val floorTopLeftX = w * 0.14f
+        val floorTopRightX = w * 0.86f
+        val floorBotLeftX = w * 0.02f
+        val floorBotRightX = w * 0.98f
+
+        val gridColor = TrpColors.GreenEmerald.copy(alpha = 0.22f * activationAlpha)
+
+        // 3D perspective floor grid (horizontal depth lines + converging verticals)
+        val rows = 5
+        for (r in 0..rows) {
+            val t = r.toFloat() / rows
+            val easedT = t * t * 0.45f + t * 0.55f
+            val y = horizonY + (floorBottomY - horizonY) * easedT
+            val lx = floorTopLeftX + (floorBotLeftX - floorTopLeftX) * easedT
+            val rx = floorTopRightX + (floorBotRightX - floorTopRightX) * easedT
+            drawLine(
+                color = gridColor,
+                start = Offset(lx, y),
+                end = Offset(rx, y),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+        val cols = 8
+        for (c in 0..cols) {
+            val t = c.toFloat() / cols
+            val topX = floorTopLeftX + (floorTopRightX - floorTopLeftX) * t
+            val botX = floorBotLeftX + (floorBotRightX - floorBotLeftX) * t
+            drawLine(
+                color = gridColor,
+                start = Offset(topX, horizonY),
+                end = Offset(botX, floorBottomY),
+                strokeWidth = 1.dp.toPx()
+            )
+        }
+
+        // Helper to draw a 3D extruded line ribbon with depth wall and glowing front crest
+        fun draw3dSeries(
+            samples: List<Float>,
+            baseY: Float,
+            maxAmp: Float,
+            depthOffsetX: Float,
+            depthOffsetY: Float,
+            lineColor: Color,
+            fillAlpha: Float,
+            phaseShift: Float
+        ) {
+            val n = samples.size
+            if (n < 2) return
+            val frontPts = ArrayList<Offset>(n)
+            val backPts = ArrayList<Offset>(n)
+
+            for (i in 0 until n) {
+                val u = i.toFloat() / (n - 1)
+                val x = w * 0.03f + u * (w * 0.94f)
+                val microMotion = 0.04f * kotlin.math.sin(wavePhase + u * 5.2f + phaseShift)
+                val amp = ((samples[i] + microMotion).coerceIn(0.03f, 1.05f)) * maxAmp * activationAlpha
+                val y = baseY - amp
+                frontPts.add(Offset(x, y))
+                backPts.add(Offset(x + depthOffsetX, y + depthOffsetY))
+            }
+
+            // 3D extruded top ribbon (connecting front crest to back depth ridge)
+            val ribbonPath = Path().apply {
+                moveTo(frontPts.first().x, frontPts.first().y)
+                for (i in 1 until n) lineTo(frontPts[i].x, frontPts[i].y)
+                for (i in n - 1 downTo 0) lineTo(backPts[i].x, backPts[i].y)
+                close()
+            }
+            drawPath(
+                path = ribbonPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        lineColor.copy(alpha = fillAlpha * 0.95f * activationAlpha),
+                        lineColor.copy(alpha = fillAlpha * 0.35f * activationAlpha)
+                    ),
+                    startY = baseY - maxAmp + depthOffsetY,
+                    endY = baseY
+                )
+            )
+
+            // 3D front vertical wall fill down to floor baseline
+            val wallPath = Path().apply {
+                moveTo(frontPts.first().x, baseY)
+                for (pt in frontPts) lineTo(pt.x, pt.y)
+                lineTo(frontPts.last().x, baseY)
+                close()
+            }
+            drawPath(
+                path = wallPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        lineColor.copy(alpha = fillAlpha * 0.55f * activationAlpha),
+                        Color.Transparent
+                    ),
+                    startY = baseY - maxAmp,
+                    endY = baseY
+                )
+            )
+
+            // Vertical 3D support ribs at intervals for crisp isometric depth
+            for (i in 0 until n step 4) {
+                drawLine(
+                    color = lineColor.copy(alpha = 0.25f * activationAlpha),
+                    start = frontPts[i],
+                    end = backPts[i],
+                    strokeWidth = 1.dp.toPx()
+                )
+            }
+
+            // Back ridge line
+            val backLine = Path().apply {
+                moveTo(backPts.first().x, backPts.first().y)
+                for (i in 1 until n) lineTo(backPts[i].x, backPts[i].y)
+            }
+            drawPath(
+                path = backLine,
+                color = lineColor.copy(alpha = 0.45f * activationAlpha),
+                style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Front glowing neon ridge line
+            val frontLine = Path().apply {
+                moveTo(frontPts.first().x, frontPts.first().y)
+                for (i in 1 until n) lineTo(frontPts[i].x, frontPts[i].y)
+            }
+            drawPath(
+                path = frontLine,
+                color = lineColor.copy(alpha = 0.92f * activationAlpha),
+                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+
+            // Glowing crest dot at the leading edge
+            val lastPt = frontPts.last()
+            drawCircle(
+                color = lineColor.copy(alpha = 0.35f * activationAlpha),
+                radius = 6.dp.toPx(),
+                center = lastPt
+            )
+            drawCircle(
+                color = lineColor.copy(alpha = activationAlpha),
+                radius = 2.8.dp.toPx(),
+                center = lastPt
+            )
+        }
+
+        // Back depth 3D series: Upload (MintAccent)
+        draw3dSeries(
+            samples = txSamples,
+            baseY = h * 0.72f,
+            maxAmp = h * 0.42f,
+            depthOffsetX = 14.dp.toPx(),
+            depthOffsetY = -11.dp.toPx(),
+            lineColor = TrpColors.MintAccent,
+            fillAlpha = 0.28f,
+            phaseShift = 1.1f
+        )
+
+        // Front foreground 3D series: Download (GreenNeon)
+        draw3dSeries(
+            samples = rxSamples,
+            baseY = h * 0.86f,
+            maxAmp = h * 0.50f,
+            depthOffsetX = 16.dp.toPx(),
+            depthOffsetY = -12.dp.toPx(),
+            lineColor = TrpColors.GreenNeon,
+            fillAlpha = 0.38f,
+            phaseShift = 0f
+        )
     }
 }
 

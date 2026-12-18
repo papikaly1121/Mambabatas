@@ -33,6 +33,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,6 +120,20 @@ class MainActivity : ComponentActivity() {
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
                 val logs by viewModel.logs.collectAsStateWithLifecycle()
+
+                var previousPhase by rememberSaveable { mutableStateOf(vpnState.phase) }
+                LaunchedEffect(vpnState.phase) {
+                    if (previousPhase != ConnectionPhase.CONNECTED &&
+                        vpnState.phase == ConnectionPhase.CONNECTED
+                    ) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Connected Successfully \uD83D\uDE0D!!",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    previousPhase = vpnState.phase
+                }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     if (!showSplash) {
