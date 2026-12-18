@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.ProxyInfo
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -35,13 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
-import javax.net.ssl.SSLSocket
-import javax.net.ssl.SSLSocketFactory
 
 object VpnEngineState {
     private val _uiState = MutableStateFlow(VpnUiState())
@@ -58,7 +51,10 @@ object VpnEngineState {
                 statusMessage = message,
                 connectedSinceMs = 0L,
                 rxRateBps = 0L,
-                txRateBps = 0L
+                txRateBps = 0L,
+                exitIp = "",
+                exitIpDetail = "",
+                isCheckingIp = false
             )
         }
     }
@@ -70,8 +66,8 @@ class TrpVpnService : VpnService() {
     private var connectJob: Job? = null
     private var statsJob: Job? = null
     private var tunInterface: ParcelFileDescriptor? = null
-    private var activeSocket: Socket? = null
     private val sshManager by lazy { SshTunnelManager(this, scope) }
+    private val httpProxyManager by lazy { HttpProxyTunnelManager(this, scope) }
     private val nativeBridge by lazy { NativeBinaryBridge(applicationContext) }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -158,6 +154,18 @@ class TrpVpnService : VpnService() {
                 "dnstt=${nativeStatus.hasDnstt}, hysteria=${nativeStatus.hasHysteria}"
         )
 
+        if (!nativeStatus.hasTun2Socks) {
+            TrpLogStore.error("Missing libhev-socks5-tunnel.so; cannot route device traffic.")
+            VpnEngineState.update {
+                it.copy(
+                    phase = ConnectionPhase.ERROR,
+                    statusMessage = "Native tun2socks engine missing"
+                )
+            }
+            stopSelf()
+            return
+        }
+
         val candidates = if (settings.multiIpAutoRotate) endpoints else listOf(endpoints.first())
         TrpLogStore.info("Starting TRP Shield [${payload.protocol.label}] via ${server.serverProtocol.label}")
         if (payload.infoMessage.isNotBlank()) {
@@ -197,7 +205,10 @@ class TrpVpnService : VpnService() {
                         rxBytes = 0L,
                         txBytes = 0L,
                         rxRateBps = 0L,
-                        txRateBps = 0L
+                        txRateBps = 0L,
+                        exitIp = "",
+                        exitIpDetail = "",
+                        isCheckingIp = false
                     )
                 }
 
@@ -237,78 +248,95 @@ class TrpVpnService : VpnService() {
                     TrpLogStore.info("Resolved ${targetHostPort.first} -> ${resolvedAddress.hostAddress} (${dnsTime} ms)")
 
                     val connectStart = System.currentTimeMillis()
-
-                    if (server.serverProtocol == ServerProtocol.SSH ||
-                        payload.serverProtocol == PayloadServerProtocol.SSH
-                    ) {
-                        val proxyPair = if (!payload.useDefaultProxy && payload.proxyHost.isNotBlank()) {
-                            payload.proxyHost.trim() to (payload.proxyPort.toIntOrNull() ?: 8080)
-                        } else {
-                            null
-                        }
-                        sshManager.connect(
-                            sshHost = resolvedAddress.hostAddress ?: endpoint.host,
-                            sshPort = endpoint.port,
-                            username = server.username.ifBlank { "root" },
-                            password = server.password,
-                            payloadSegments = processed.segments,
-                            injectBeforeSsh = payload.template.isNotBlank(),
-                            proxyHost = proxyPair?.first,
-                            proxyPort = proxyPair?.second
-                        )
-                        measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
-                        activeSocksPort = sshManager.localSocksPort
-                    } else if (server.serverProtocol == ServerProtocol.V2RAY &&
-                        nativeStatus.hasV2Ray &&
-                        nativeBridge.startXrayIfPresent(
-                            vpnService = this@TrpVpnService,
-                            server = server,
-                            endpointHost = endpoint.host,
-                            endpointPort = endpoint.port,
-                            payload = payload,
-                            socksPort = 10808
-                        )
-                    ) {
-                        measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
-                        activeSocksPort = 10808
-                    } else if (server.serverProtocol == ServerProtocol.UDP_PRO &&
-                        nativeStatus.hasHysteria &&
-                        nativeBridge.startHysteriaIfPresent(server, 10808)
-                    ) {
-                        measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
-                        activeSocksPort = 10808
+                    val sniHost = server.obfs.trim().ifBlank { endpoint.host }
+                    val proxyPair = if (!payload.useDefaultProxy && payload.proxyHost.isNotBlank()) {
+                        payload.proxyHost.trim() to (payload.proxyPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8080)
                     } else {
-                        val socket = createProtectedSocket(
-                            host = resolvedAddress.hostAddress ?: targetHostPort.first,
-                            sni = endpoint.host,
-                            port = targetHostPort.second,
-                            useTls = useTls
-                        )
-                        measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
-                        activeSocket = socket
-                        TrpLogStore.tunnel("TCP handshake OK in ${measuredPing} ms -> ${targetHostPort.first}:${targetHostPort.second}")
+                        null
+                    }
 
-                        val out = socket.getOutputStream()
-                        processed.segments.forEachIndexed { segIdx, seg ->
-                            val bytes = seg.toByteArray(Charsets.UTF_8)
-                            out.write(bytes)
-                            out.flush()
-                            TrpLogStore.payload("Injected segment ${segIdx + 1}/${processed.segments.size} (${bytes.size} bytes)")
-                            if (segIdx < processed.segments.lastIndex) {
-                                delay(180)
-                            }
+                    when {
+                        server.serverProtocol == ServerProtocol.SSH ||
+                            payload.serverProtocol == PayloadServerProtocol.SSH -> {
+                            val shouldInject = payload.template.isNotBlank() ||
+                                payload.protocol == PayloadProtocol.HTTP_INJECT_WS ||
+                                payload.protocol == PayloadProtocol.SSL_INJECT_WS ||
+                                payload.protocol == PayloadProtocol.HTTP_PROXY_PAYLOAD ||
+                                payload.protocol == PayloadProtocol.SSL_PROXY_PAYLOAD ||
+                                payload.protocol == PayloadProtocol.HTTP_DIRECT_PAYLOAD ||
+                                payload.protocol == PayloadProtocol.SSL_DIRECT_PAYLOAD
+                            sshManager.connect(
+                                sshHost = resolvedAddress.hostAddress ?: endpoint.host,
+                                sshPort = endpoint.port,
+                                username = server.username.ifBlank { "root" },
+                                password = server.password,
+                                payloadSegments = processed.segments,
+                                injectBeforeSsh = shouldInject,
+                                useTls = useTls,
+                                sniHost = sniHost,
+                                proxyHost = proxyPair?.first,
+                                proxyPort = proxyPair?.second
+                            )
+                            measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
+                            activeSocksPort = sshManager.localSocksPort
                         }
 
-                        socket.soTimeout = 2200
-                        val responseLine = runCatching {
-                            val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                            reader.readLine()
-                        }.getOrNull()
+                        server.serverProtocol == ServerProtocol.V2RAY ||
+                            payload.protocol == PayloadProtocol.V2RAY -> {
+                            if (!nativeStatus.hasV2Ray) {
+                                throw IllegalStateException("V2Ray core (libgojni.so) is not packaged")
+                            }
+                            val started = nativeBridge.startXrayIfPresent(
+                                vpnService = this@TrpVpnService,
+                                server = server,
+                                endpointHost = endpoint.host,
+                                endpointPort = endpoint.port,
+                                payload = payload,
+                                socksPort = 10808
+                            )
+                            if (!started) {
+                                throw IllegalStateException("Xray core failed to start for ${endpoint.host}:${endpoint.port}")
+                            }
+                            measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
+                            activeSocksPort = 10808
+                        }
 
-                        if (!responseLine.isNullOrBlank()) {
-                            TrpLogStore.tunnel("Remote response: $responseLine")
-                        } else {
-                            TrpLogStore.info("Socket open & payload accepted (stream ready)")
+                        server.serverProtocol == ServerProtocol.UDP_PRO -> {
+                            if (!nativeStatus.hasHysteria || !nativeBridge.startHysteriaIfPresent(server, 10808)) {
+                                throw IllegalStateException(
+                                    "UDP PRO requires libhysteria.so (stage via build_native_libs.sh) or use SSH / V2Ray"
+                                )
+                            }
+                            measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
+                            activeSocksPort = 10808
+                        }
+
+                        proxyPair != null -> {
+                            httpProxyManager.connectAndVerify(
+                                proxyHost = proxyPair.first,
+                                proxyPort = proxyPair.second,
+                                probeDestHost = endpoint.host,
+                                probeDestPort = endpoint.port,
+                                payload = payload,
+                                server = server,
+                                useTls = useTls,
+                                sniHost = sniHost,
+                                autoReplaceFixed = settings.autoReplaceHeaderFixed
+                            )
+                            measuredPing = (System.currentTimeMillis() - connectStart).coerceAtLeast(1L)
+                            activeSocksPort = httpProxyManager.localSocksPort
+                        }
+
+                        else -> {
+                            val missingHint = when {
+                                payload.protocol == PayloadProtocol.SLOW_DNS ->
+                                    "Slow DNS requires libdnstt.so (stage via build_native_libs.sh) or use SSH / V2Ray"
+                                server.serverProtocol == ServerProtocol.UDP ->
+                                    "UDP requires libhysteria.so / OpenVPN UDP binary — switch Server Protocol to SSH or V2Ray"
+                                else ->
+                                    "OpenVPN binary (libovpnexec.so) not staged — switch Server/Payload Protocol to SSH or V2Ray, or configure an HTTP Proxy"
+                            }
+                            throw IllegalStateException(missingHint)
                         }
                     }
 
@@ -320,8 +348,8 @@ class TrpVpnService : VpnService() {
                     lastError = "${endpoint.host}: ${e.message ?: e.javaClass.simpleName}"
                     TrpLogStore.warn("Node ${index + 1} failed ($lastError)")
                     sshManager.disconnect()
-                    runCatching { activeSocket?.close() }
-                    activeSocket = null
+                    httpProxyManager.stop()
+                    nativeBridge.stopAll()
                     if (index < candidates.lastIndex) {
                         TrpLogStore.info("Rotating to next server IP code...")
                         delay(300)
@@ -329,12 +357,12 @@ class TrpVpnService : VpnService() {
                 }
             }
 
-            if (connectedEndpointIndex < 0) {
-                TrpLogStore.error("All server nodes exhausted. Last error: $lastError")
+            if (connectedEndpointIndex < 0 || activeSocksPort == null) {
+                TrpLogStore.error("Tunnel failed: $lastError")
                 VpnEngineState.update {
                     it.copy(
                         phase = ConnectionPhase.ERROR,
-                        statusMessage = "Connection failed: $lastError"
+                        statusMessage = lastError
                     )
                 }
                 teardown(null)
@@ -353,28 +381,17 @@ class TrpVpnService : VpnService() {
                 else -> settings.dnsSecondary
             }
 
-            val canFullRouteTun = activeSocksPort != null && nativeStatus.hasTun2Socks
             val established = runCatching {
                 val builder = Builder()
                     .setSession("TRP Shield · $connectedHost")
                     .addAddress("10.8.0.2", 32)
+                    .addRoute("0.0.0.0", 0)
                     .addDnsServer(dns1)
                     .addDnsServer(dns2)
                     .setMtu(1500)
-
-                if (canFullRouteTun) {
-                    builder.addRoute("0.0.0.0", 0)
-                } else {
-                    builder.addRoute("10.8.0.0", 24)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
-                        !payload.useDefaultProxy &&
-                        payload.proxyHost.isNotBlank()
-                    ) {
-                        val pPort = payload.proxyPort.toIntOrNull()?.takeIf { it in 1..65535 } ?: 8080
-                        builder.setHttpProxy(ProxyInfo.buildDirectProxy(payload.proxyHost.trim(), pPort))
-                    }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    builder.setMetered(false)
                 }
-
                 runCatching { builder.addDisallowedApplication(packageName) }
                 builder.establish()
             }.getOrNull()
@@ -393,17 +410,22 @@ class TrpVpnService : VpnService() {
             }
 
             tunInterface = established
-            if (canFullRouteTun && activeSocksPort != null) {
-                nativeBridge.startTun2SocksIfPresent(established, "127.0.0.1", activeSocksPort, dns1)
-                TrpLogStore.tunnel("Full 0.0.0.0/0 routing active via libhev-socks5-tunnel.so -> 127.0.0.1:$activeSocksPort")
-            } else if (activeSocksPort != null && !nativeStatus.hasTun2Socks) {
-                TrpLogStore.warn(
-                    "SSH SOCKS5 proxy active on 127.0.0.1:$activeSocksPort; stage libhev-socks5-tunnel.so via build_native_libs.sh for full 0.0.0.0/0 app routing."
-                )
+            val startedTun = nativeBridge.startTun2SocksIfPresent(established, "127.0.0.1", activeSocksPort, dns1)
+            if (!startedTun) {
+                TrpLogStore.error("Failed to start libhev-socks5-tunnel.so on tun0.")
+                VpnEngineState.update {
+                    it.copy(
+                        phase = ConnectionPhase.ERROR,
+                        statusMessage = "tun2socks engine failed to attach"
+                    )
+                }
+                teardown(null)
+                stopSelf()
+                return@launch
             }
 
             val now = System.currentTimeMillis()
-            TrpLogStore.tunnel("VPN interface UP (10.8.0.2/32, MTU 1500, DNS $dns1 / $dns2)")
+            TrpLogStore.tunnel("Full 0.0.0.0/0 routing UP (10.8.0.2/32, MTU 1500, DNS $dns1 / $dns2 -> 127.0.0.1:$activeSocksPort)")
             TrpLogStore.info("Connected to $connectedHost:$connectedPort via ${payload.name}")
             updateNotification("Connected · $connectedHost ($measuredPing ms)")
 
@@ -415,13 +437,42 @@ class TrpVpnService : VpnService() {
                     activeNodeHost = connectedHost,
                     activeNodeIndex = connectedEndpointIndex + 1,
                     totalNodes = candidates.size,
-                    statusMessage = "Protected via $connectedHost:$connectedPort",
+                    statusMessage = "Protected via $connectedHost:$connectedPort (0.0.0.0/0)",
                     connectedSinceMs = now,
-                    pingMs = measuredPing
+                    pingMs = measuredPing,
+                    isCheckingIp = true
                 )
             }
 
             startTrafficMonitor()
+            verifyTunnelExitIp(activeSocksPort)
+        }
+    }
+
+    private fun verifyTunnelExitIp(socksPort: Int) {
+        scope.launch {
+            delay(350)
+            val result = PublicIpChecker.fetchPublicIp(socksPort)
+            if (VpnEngineState.uiState.value.phase != ConnectionPhase.CONNECTED) return@launch
+            if (result != null) {
+                TrpLogStore.tunnel("Verified External Exit IP: ${result.ip} (${result.detail})")
+                VpnEngineState.update {
+                    it.copy(
+                        exitIp = result.ip,
+                        exitIpDetail = result.detail,
+                        isCheckingIp = false
+                    )
+                }
+            } else {
+                TrpLogStore.warn("Exit IP lookup timed out; tunnel remains active.")
+                VpnEngineState.update {
+                    it.copy(
+                        exitIp = "",
+                        exitIpDetail = "Lookup timed out",
+                        isCheckingIp = false
+                    )
+                }
+            }
         }
     }
 
@@ -439,45 +490,31 @@ class TrpVpnService : VpnService() {
         return payload.proxyHost.trim() to pPort
     }
 
-    private fun createProtectedSocket(
-        host: String,
-        sni: String,
-        port: Int,
-        useTls: Boolean
-    ): Socket {
-        val rawSocket = Socket()
-        protect(rawSocket)
-        rawSocket.connect(InetSocketAddress(host, port), 4500)
-        if (!useTls) return rawSocket
-
-        val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
-        val sslSocket = sslFactory.createSocket(rawSocket, sni, port, true) as SSLSocket
-        sslSocket.startHandshake()
-        TrpLogStore.tunnel("TLS handshake complete (SNI: $sni, cipher: ${sslSocket.session.cipherSuite})")
-        return sslSocket
-    }
-
     private fun startTrafficMonitor() {
         statsJob?.cancel()
         statsJob = scope.launch {
-            val baseRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-            val baseTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-            var prevRx = baseRx
-            var prevTx = baseTx
+            val fallbackBaseRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
+            val fallbackBaseTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
+            var prevRx = 0L
+            var prevTx = 0L
+            var initialized = false
 
             while (isActive && VpnEngineState.uiState.value.phase == ConnectionPhase.CONNECTED) {
                 delay(1000)
-                val curRx = TrafficStats.getTotalRxBytes().coerceAtLeast(baseRx)
-                val curTx = TrafficStats.getTotalTxBytes().coerceAtLeast(baseTx)
-                val rxRate = (curRx - prevRx).coerceAtLeast(0L)
-                val txRate = (curTx - prevTx).coerceAtLeast(0L)
+                val nativeStats = nativeBridge.getTunnelStats()
+                val curRx = nativeStats?.first ?: (TrafficStats.getTotalRxBytes() - fallbackBaseRx).coerceAtLeast(0L)
+                val curTx = nativeStats?.second ?: (TrafficStats.getTotalTxBytes() - fallbackBaseTx).coerceAtLeast(0L)
+
+                val rxRate = if (initialized) (curRx - prevRx).coerceAtLeast(0L) else 0L
+                val txRate = if (initialized) (curTx - prevTx).coerceAtLeast(0L) else 0L
                 prevRx = curRx
                 prevTx = curTx
+                initialized = true
 
                 VpnEngineState.update {
                     it.copy(
-                        rxBytes = (curRx - baseRx).coerceAtLeast(0L),
-                        txBytes = (curTx - baseTx).coerceAtLeast(0L),
+                        rxBytes = curRx,
+                        txBytes = curTx,
                         rxRateBps = rxRate,
                         txRateBps = txRate
                     )
@@ -498,9 +535,8 @@ class TrpVpnService : VpnService() {
 
     private fun closeTunnelResources() {
         nativeBridge.stopAll()
+        httpProxyManager.stop()
         sshManager.disconnect()
-        runCatching { activeSocket?.close() }
-        activeSocket = null
         runCatching { tunInterface?.close() }
         tunInterface = null
     }

@@ -202,7 +202,10 @@ data class VpnUiState(
     val pingMs: Long = 0L,
     val lastFixedHeaderPreview: String = "",
     val appliedHeaderFixes: List<String> = emptyList(),
-    val localTunnelIp: String = "10.8.0.2"
+    val localTunnelIp: String = "10.8.0.2",
+    val exitIp: String = "",
+    val exitIpDetail: String = "",
+    val isCheckingIp: Boolean = false
 )
 
 data class AppSettings(

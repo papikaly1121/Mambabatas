@@ -14,6 +14,7 @@ import com.example.model.VpnLogEntry
 import com.example.model.VpnUiState
 import com.example.vpn.PayloadProcessor
 import com.example.vpn.ProcessedPayload
+import com.example.vpn.PublicIpChecker
 import com.example.vpn.TrpLogStore
 import com.example.vpn.TrpVpnService
 import com.example.vpn.VpnEngineState
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 class TrpViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -180,6 +182,35 @@ class TrpViewModel(application: Application) : AndroidViewModel(application) {
         app.startService(intent)
         if (vpnState.value.phase == ConnectionPhase.ERROR) {
             VpnEngineState.resetToDisconnected("Ready")
+        }
+    }
+
+    fun checkExitIp() {
+        val isConnected = vpnState.value.phase == ConnectionPhase.CONNECTED
+        val socksPort = if (isConnected) 10808 else null
+        VpnEngineState.update { it.copy(isCheckingIp = true) }
+        viewModelScope.launch {
+            val result = PublicIpChecker.fetchPublicIp(socksPort)
+            if (result != null) {
+                val scopeLabel = if (isConnected) "Tunnel Exit IP" else "Direct Network IP"
+                TrpLogStore.tunnel("$scopeLabel: ${result.ip} (${result.detail})")
+                VpnEngineState.update {
+                    it.copy(
+                        exitIp = result.ip,
+                        exitIpDetail = result.detail,
+                        isCheckingIp = false
+                    )
+                }
+            } else {
+                TrpLogStore.warn("Public IP check failed or timed out.")
+                VpnEngineState.update {
+                    it.copy(
+                        exitIp = "",
+                        exitIpDetail = "Unable to reach IP check endpoint",
+                        isCheckingIp = false
+                    )
+                }
+            }
         }
     }
 }

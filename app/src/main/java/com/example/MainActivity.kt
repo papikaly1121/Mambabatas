@@ -197,6 +197,7 @@ class MainActivity : ComponentActivity() {
                                                 ConnectionPhase.ERROR -> requestVpnAndConnect()
                                             }
                                         },
+                                        onCheckExitIp = viewModel::checkExitIp,
                                         onOpenLogs = { currentTab = MainTab.LOGS }
                                     )
 

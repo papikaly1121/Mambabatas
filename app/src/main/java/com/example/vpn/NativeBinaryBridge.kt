@@ -285,6 +285,15 @@ class NativeBinaryBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun getTunnelStats(): Pair<Long, Long>? {
+        if (!tun2SocksStarted.get()) return null
+        return runCatching {
+            val stats = TProxyService.TProxyGetStats() ?: return null
+            // [txPackets, txBytes, rxPackets, rxBytes]
+            if (stats.size >= 4) stats[3] to stats[1] else null
+        }.getOrNull()
+    }
+
     fun stopAll() {
         tun2SocksStarted.set(false)
         runCatching {

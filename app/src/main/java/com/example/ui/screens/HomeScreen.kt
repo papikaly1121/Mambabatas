@@ -43,6 +43,8 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Terminal
@@ -105,6 +107,7 @@ fun HomeScreen(
     onAddCustomServer: () -> Unit,
     onAddCustomPayload: () -> Unit,
     onToggleConnect: () -> Unit,
+    onCheckExitIp: () -> Unit,
     onOpenLogs: () -> Unit
 ) {
     var showHeaderPreview by remember { mutableStateOf(false) }
@@ -419,6 +422,73 @@ fun HomeScreen(
                     secondary = if (vpnState.phase == ConnectionPhase.CONNECTED) vpnState.localTunnelIp else "Offline",
                     accent = TrpColors.GreenEmerald
                 )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Real External / Exit IP Check Bar
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = TrpColors.SurfaceCard,
+                border = BorderStroke(1.dp, TrpColors.Border)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Public,
+                        contentDescription = "Public IP",
+                        tint = if (vpnState.exitIp.isNotBlank()) TrpColors.GreenNeon else TrpColors.TextMuted,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (vpnState.phase == ConnectionPhase.CONNECTED) "TUNNEL EXIT IP" else "PUBLIC IP",
+                            color = TrpColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = when {
+                                vpnState.isCheckingIp -> "Checking real IP…"
+                                vpnState.exitIp.isNotBlank() -> vpnState.exitIp
+                                else -> "Tap Check to verify IP"
+                            },
+                            color = if (vpnState.exitIp.isNotBlank()) TrpColors.GreenNeon else TrpColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (vpnState.exitIpDetail.isNotBlank()) {
+                            Text(
+                                text = vpnState.exitIpDetail,
+                                color = TrpColors.TextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onCheckExitIp,
+                        enabled = !vpnState.isCheckingIp,
+                        modifier = Modifier.testTag("check_exit_ip_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Refresh,
+                            contentDescription = "Check real public IP",
+                            tint = TrpColors.GreenNeon
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
