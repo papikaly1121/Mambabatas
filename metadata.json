@@ -1,0 +1,6 @@
+{
+  "name": "TRP Shield",
+  "description": "TRP Shield custom server and payload VPN tunnel client with multi-IP rotation, auto-replace fixed headers, and live connection logs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

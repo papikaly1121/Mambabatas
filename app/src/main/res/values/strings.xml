@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">TRP Shield</string>
+    <string name="tagline">Custom Tunnel &amp; Payload Injector</string>
+    <string name="tab_home">Tunnel</string>
+    <string name="tab_configs">Servers</string>
+    <string name="tab_logs">Logs</string>
+    <string name="tab_settings">Settings</string>
+    <string name="status_connected">PROTECTED</string>
+    <string name="status_connecting">INJECTING…</string>
+    <string name="status_disconnected">DISCONNECTED</string>
+    <string name="status_error">FAILED</string>
+    <string name="vpn_notification_channel">TRP Shield Tunnel</string>
+</resources>

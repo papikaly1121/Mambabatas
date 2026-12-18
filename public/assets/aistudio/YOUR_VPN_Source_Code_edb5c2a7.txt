@@ -1,0 +1,2179 @@
+YOUR VPN - FULL SOURCE CODE (one text file for Claude)
+=====================================================
+YOUR VPN is a free, open source VPN app for Android made with Claude AI for the SHAHG YouTube channel.
+No account, no server of its own, no logs, no ads, no subscription. It connects to free public servers:
+VPN Gate (OpenVPN), VPNBook (OpenVPN), Cloudflare WARP (WireGuard) and the user's own .ovpn / WireGuard configs.
+
+HOW THE PROJECT IS MADE
+- Base: OpenVPN for Android (ics-openvpn) by Arne Schwabe, https://github.com/schwabe/ics-openvpn , commit 660901c, with git submodules. License GPL v2.
+- YOUR VPN is a separate product flavor named "yourvpn". All app code is in main/src/yourvpn/ (below, every file).
+- 4 small changes to ics-openvpn itself are at the end of this file as a git diff (PATCH).
+- PNG files are not inside this text: res/mipmap-*/ic_yv.png (app icon, made from res/drawable/ic_yv_fg.xml + ic_yv_bg.xml) and res/drawable-nodpi/shahg.png (SHAHG channel picture on the About screen).
+- Build: Android Studio, Android SDK 37, NDK 29.0.14206865, CMake 3.22, JDK 17+. Command: ./gradlew :main:assembleYourvpnOvpn2Debug , the APK is in main/build/outputs/apk/yourvpnOvpn2/debug/
+
+
+===== FILE: YOURVPN.md =====
+# YOUR VPN
+
+A free, open source VPN app for Android. No account, no sign up, no data limit, and no server of its own.
+YOUR VPN collects free public VPN servers from several sources and connects to them with one tap.
+
+Made by [SHAHG](https://www.youtube.com/@shahgideas).
+
+## Free sources inside
+
+| Source | Engine | What you get |
+|---|---|---|
+| [VPN Gate](https://www.vpngate.net/en/) | OpenVPN | Volunteer servers in many countries, run by the University of Tsukuba, Japan. The list refreshes every 45 minutes. |
+| [VPNBook](https://www.vpnbook.com/) | OpenVPN | Free servers in the US, Canada, UK, Germany and France. The app reads the current password from their page and fills the login for you. |
+| [Cloudflare WARP](https://one.one.one.one/) | WireGuard | Cloudflare's free tunnel on the nearest location. Each phone registers its own WireGuard key once. |
+| My configs | OpenVPN or WireGuard | Add any `.ovpn` or WireGuard `.conf` file, or paste the text. This works with ProtonVPN Free, your own server, or any other provider that gives you a config. |
+
+## Features
+
+- One tap 3D power button, with the fastest server picked for you
+- Smart connect: if a server does not answer in 25 seconds, the next one in the same country is tried (up to 3)
+- Server list with search, source tabs, favorites, ping, speed and signal bars
+- Live download and upload speed, data used, connection timer, and the public IP you show the world
+- Quick connect row (WARP plus the best countries)
+- Import a config from a file or paste it
+- Always on and kill switch through Android's own VPN settings
+- Connect when the app opens (optional)
+
+## How it is built
+
+This project is a fork of [OpenVPN for Android (ics-openvpn)](https://github.com/schwabe/ics-openvpn) by Arne Schwabe.
+The OpenVPN engine is untouched. YOUR VPN is a separate product flavor named `yourvpn`:
+
+```
+main/src/yourvpn/
+  AndroidManifest.xml          our launcher activity, removes the parts of ics-openvpn we do not use
+  java/com/yourvpn/app/
+    App.kt                     Application (extends ICSOpenVPNApplication)
+    Model.kt                   Server, Source, settings
+    Sources.kt                 VPN Gate, VPNBook, Cloudflare WARP, your own configs
+    Repo.kt                    loads every source at the same time, one failing source never hides the others
+    Engine.kt                  one state for both engines (OpenVPN through ics-openvpn, WireGuard through wireguard-android)
+    MainActivity.kt
+    ui/                        Jetpack Compose screens, 3D parts and icons (no icon library)
+  res/                         icon, theme, SHAHG picture
+```
+
+Changes made to ics-openvpn itself (all small):
+
+- `main/src/main/cpp/CMakeLists.txt`: OpenVPN 3 and its SWIG step are skipped when `NO_OVPN3` is set. Only OpenVPN 2 is built.
+- `main/build.gradle.kts`: the `yourvpn` flavor, Jetpack Compose, the WireGuard tunnel library, and the SWIG task only for the `ui` flavor.
+
+## Build
+
+Needs the Android SDK, NDK 29 and CMake 3.22.
+
+```
+git clone --recurse-submodules <this repo>
+cd ics-openvpn
+./gradlew :main:assembleYourvpnOvpn2Debug
+```
+
+The APK is in `main/build/outputs/apk/yourvpnOvpn2/debug/`.
+
+For a release build, add your own signing key to `~/.gradle/gradle.properties` (`keystoreO2File`, `keystoreO2Password`, `keystoreO2Alias`, `keystoreO2AliasPassword`) and run `assembleYourvpnOvpn2Release`.
+
+## Good to know
+
+These are free public servers run by other people. They are good for opening blocked sites and for public WiFi.
+The server you pick can see your traffic like any VPN can, so keep banking on HTTPS.
+VPN Gate asks that its servers are used for fair purposes. YOUR VPN keeps no logs and has no backend.
+
+## License
+
+GPL v2, the same as ics-openvpn (see `doc/LICENSE.txt`). The WireGuard library is Apache 2.0.
+
+
+===== FILE: main/src/yourvpn/AndroidManifest.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- YOUR VPN: ics-openvpn ke upar apna UI. Engine (OpenVPNService) main manifest se aata hai. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Hamein doosri apps ki list nahi chahiye -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application
+        android:name="com.yourvpn.app.App"
+        android:label="@string/yv_app_name"
+        android:icon="@mipmap/ic_yv"
+        android:roundIcon="@mipmap/ic_yv"
+        android:theme="@style/YvTheme"
+        android:networkSecurityConfig="@xml/yv_network"
+        android:allowBackup="false"
+        tools:replace="android:name,android:label,android:icon,android:roundIcon,android:theme,android:allowBackup">
+
+        <activity
+            android:name="com.yourvpn.app.MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:theme="@style/YvTheme"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Hamara apna koi bahar wala API nahi chahiye -->
+        <service android:name="de.blinkt.openvpn.api.ExternalOpenVPNService" tools:node="remove" />
+        <activity android:name="de.blinkt.openvpn.api.GrantPermissionsActivity" tools:node="remove" />
+        <activity android:name="de.blinkt.openvpn.api.ConfirmDialog" tools:node="remove" />
+        <activity-alias android:name="de.blinkt.openvpn.api.ConnectVPN" tools:node="remove" />
+        <activity-alias android:name="de.blinkt.openvpn.api.DisconnectVPN" tools:node="remove" />
+        <activity-alias android:name="de.blinkt.openvpn.api.PauseVPN" tools:node="remove" />
+        <activity-alias android:name="de.blinkt.openvpn.api.ResumeVPN" tools:node="remove" />
+        <activity-alias android:name="de.blinkt.openvpn.api.SetDefaultVPN" tools:node="remove" />
+        <activity android:name="de.blinkt.openvpn.api.RemoteAction" tools:node="remove" />
+    </application>
+</manifest>
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/App.kt =====
+package com.yourvpn.app
+
+import de.blinkt.openvpn.core.ICSOpenVPNApplication
+
+// YOUR VPN ki Application. OpenVPN engine ka apna setup (notification channel, status)
+// ICSOpenVPNApplication khud karta hai, is liye hum sirf apna saman tayar karte hain.
+class App : ICSOpenVPNApplication() {
+    override fun onCreate() {
+        super.onCreate()
+        Prefs.init(this)
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/Engine.kt =====
+package com.yourvpn.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.IBinder
+import com.wireguard.android.backend.GoBackend
+import com.wireguard.android.backend.Tunnel
+import com.wireguard.config.Config
+import de.blinkt.openvpn.core.ConfigParser
+import de.blinkt.openvpn.core.ConnectionStatus
+import de.blinkt.openvpn.core.IOpenVPNServiceInternal
+import de.blinkt.openvpn.core.OpenVPNService
+import de.blinkt.openvpn.core.ProfileManager
+import de.blinkt.openvpn.core.VPNLaunchHelper
+import de.blinkt.openvpn.core.VpnStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.StringReader
+
+enum class Phase { OFF, CONNECTING, ON, ERROR }
+
+data class VpnUi(
+    val phase: Phase = Phase.OFF,
+    val server: Server? = null,
+    val msg: String = "",
+    val since: Long = 0,
+    val rx: Long = 0, val tx: Long = 0,
+    val rxRate: Long = 0, val txRate: Long = 0,
+    val ip: String = "", val ipWhere: String = "",
+    val attempt: Int = 0,
+)
+
+// Dono engine (OpenVPN aur WireGuard) ek hi halat mein dikhte hain. UI sirf `ui` dekhta hai.
+object Engine : VpnStatus.StateListener, VpnStatus.ByteCountListener {
+
+    val ui = MutableStateFlow(VpnUi())
+    private lateinit var app: Context
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var active: Kind? = null
+    private var watch: Job? = null
+    private var stats: Job? = null
+    private var lastRx = 0L; private var lastTx = 0L; private var lastAt = 0L
+
+    private val backend by lazy { GoBackend(app) }
+    private val wg = object : Tunnel {
+        override fun getName() = "yourvpn"
+        override fun onStateChange(newState: Tunnel.State) {
+            if (active == Kind.WIREGUARD && newState == Tunnel.State.DOWN && ui.value.phase == Phase.ON) {
+                ui.update { it.copy(phase = Phase.OFF, msg = "Disconnected", since = 0) }
+                active = null
+            }
+        }
+    }
+
+    fun init(ctx: Context) {
+        if (::app.isInitialized) return
+        app = ctx.applicationContext
+        VpnStatus.addStateListener(this)
+        VpnStatus.addByteCountListener(this)
+        scope.launch { checkIp() }
+    }
+
+    // ---------- OpenVPN ki khabrein ----------
+    override fun updateState(state: String?, logmessage: String?, localizedResId: Int, level: ConnectionStatus?, intent: Intent?) {
+        if (active == Kind.WIREGUARD) return
+        val cur = ui.value
+        when (level) {
+            ConnectionStatus.LEVEL_CONNECTED -> {
+                if (cur.phase != Phase.ON) {
+                    active = Kind.OPENVPN
+                    val srv = cur.server ?: lastServer()
+                    ui.update { it.copy(phase = Phase.ON, server = srv, msg = "Connected", since = System.currentTimeMillis()) }
+                    watch?.cancel()
+                    startStats(); scope.launch { delay(1500); checkIp() }
+                }
+            }
+            ConnectionStatus.LEVEL_AUTH_FAILED -> {
+                ui.update { it.copy(phase = Phase.ERROR, msg = "The server did not accept the login. Try another server.") }
+                stopOpenVpn(); active = null
+            }
+            ConnectionStatus.LEVEL_NOTCONNECTED -> {
+                if (cur.phase == Phase.ON || (cur.phase == Phase.CONNECTING && active == Kind.OPENVPN && state == "NOPROCESS")) {
+                    if (cur.phase == Phase.ON) {
+                        ui.update { it.copy(phase = Phase.OFF, msg = "Disconnected", since = 0, rxRate = 0, txRate = 0) }
+                        active = null; stats?.cancel(); scope.launch { delay(1200); checkIp() }
+                    }
+                }
+            }
+            ConnectionStatus.LEVEL_NONETWORK -> if (cur.phase != Phase.OFF) ui.update { it.copy(msg = "Waiting for internet") }
+            ConnectionStatus.LEVEL_VPNPAUSED -> ui.update { it.copy(msg = "Paused") }
+            null, ConnectionStatus.UNKNOWN_LEVEL -> {}
+            else -> if (cur.phase == Phase.CONNECTING) ui.update { it.copy(msg = niceState(state)) }
+        }
+    }
+
+    override fun setConnectedVPN(uuid: String?) {}
+
+    override fun updateByteCount(`in`: Long, out: Long, diffIn: Long, diffOut: Long) {
+        if (active != Kind.OPENVPN) return
+        rate(`in`, out)
+    }
+
+    private fun rate(rx: Long, tx: Long) {
+        val now = System.currentTimeMillis()
+        val dt = (now - lastAt).coerceAtLeast(1)
+        val rr = if (lastAt == 0L || rx < lastRx) 0 else (rx - lastRx) * 1000 / dt
+        val tr = if (lastAt == 0L || tx < lastTx) 0 else (tx - lastTx) * 1000 / dt
+        lastRx = rx; lastTx = tx; lastAt = now
+        ui.update { it.copy(rx = rx, tx = tx, rxRate = rr, txRate = tr) }
+    }
+
+    private fun niceState(s: String?): String = when (s) {
+        "CONNECTING", "VPN_GENERATE_CONFIG" -> "Reaching the server"
+        "WAIT" -> "Waiting for the server"
+        "AUTH" -> "Logging in"
+        "GET_CONFIG" -> "Getting settings"
+        "ASSIGN_IP", "ADD_ROUTES" -> "Setting up your tunnel"
+        "RECONNECTING" -> "Reconnecting"
+        "RESOLVE" -> "Finding the server"
+        "TCP_CONNECT" -> "Opening a secure line"
+        "USER_VPN_PERMISSION" -> "Waiting for permission"
+        else -> "Connecting"
+    }
+
+    private fun lastServer(): Server? = Prefs.lastServer?.let { id -> Repo.find(id) }
+
+    // ---------- Connect ----------
+    // Smart connect: jawab na mile to usi mulk ka agla server khud aazmaya jata hai (3 tak)
+    fun connect(first: Server, backups: List<Server> = emptyList()) {
+        watch?.cancel()
+        val chain = listOf(first) + if (Prefs.smart) backups.take(2) else emptyList()
+        watch = scope.launch {
+            for ((i, s) in chain.withIndex()) {
+                if (!isActive) return@launch
+                if (i > 0 || active != null) { stopAll(); delay(1200) }
+                ui.update { it.copy(phase = Phase.CONNECTING, server = s, msg = if (i == 0) "Connecting" else "Trying ${s.name}", attempt = i, rx = 0, tx = 0, rxRate = 0, txRate = 0) }
+                Prefs.lastServer = s.id
+                lastAt = 0
+                try {
+                    when (s.kind) {
+                        Kind.OPENVPN -> startOpenVpn(s)
+                        Kind.WIREGUARD -> { startWireGuard(s); return@launch }
+                    }
+                } catch (e: Exception) {
+                    if (i == chain.lastIndex) {
+                        ui.update { it.copy(phase = Phase.ERROR, msg = humanError(e)) }
+                        return@launch
+                    }
+                    continue
+                }
+                // OpenVPN: 25 second mein jur gaya to theek, warna agla
+                val t0 = System.currentTimeMillis()
+                while (isActive && System.currentTimeMillis() - t0 < 25_000) {
+                    delay(500)
+                    if (ui.value.phase == Phase.ON) return@launch
+                    if (ui.value.phase == Phase.ERROR || ui.value.phase == Phase.OFF) break
+                }
+            }
+            if (ui.value.phase != Phase.ON) {
+                stopAll()
+                ui.update { it.copy(phase = Phase.ERROR, msg = "This server did not answer. Pick another one, or try WARP.") }
+            }
+        }
+    }
+
+    private fun startOpenVpn(s: Server) {
+        val conf = if (s.source == Source.VPNBOOK) Sources.vpnBookConfig(s.host) else s.config ?: error("No config")
+        val cp = ConfigParser()
+        cp.parseConfig(StringReader(conf))
+        val vp = cp.convertProfile()
+        vp.mName = "YOUR VPN · ${s.name}"
+        if (s.user != null) { vp.mUsername = s.user; vp.mPassword = s.pass ?: "" }
+        active = Kind.OPENVPN
+        ProfileManager.setTemporaryProfile(app, vp)
+        VPNLaunchHelper.startOpenVpn(vp, app, "YOUR VPN", true)
+    }
+
+    private fun startWireGuard(s: Server) {
+        val text = if (s.source == Source.WARP) Sources.warpConfig() else s.config ?: error("No config")
+        val cfg = Config.parse(BufferedReader(StringReader(text)))
+        active = Kind.WIREGUARD
+        backend.setState(wg, Tunnel.State.UP, cfg)
+        ui.update { it.copy(phase = Phase.ON, server = s, msg = "Connected", since = System.currentTimeMillis()) }
+        startStats()
+        scope.launch { delay(1500); checkIp() }
+    }
+
+    private fun startStats() {
+        stats?.cancel()
+        stats = scope.launch {
+            while (isActive && ui.value.phase == Phase.ON) {
+                if (active == Kind.WIREGUARD) try {
+                    val st = backend.getStatistics(wg)
+                    rate(st.totalRx(), st.totalTx())
+                } catch (_: Exception) {}
+                delay(1000)
+            }
+        }
+    }
+
+    fun disconnect() {
+        watch?.cancel()
+        scope.launch {
+            stopAll()
+            ui.update { it.copy(phase = Phase.OFF, msg = "Disconnected", since = 0, rxRate = 0, txRate = 0) }
+            delay(1200); checkIp()
+        }
+    }
+
+    private fun stopAll() {
+        try { if (active == Kind.WIREGUARD || backend.runningTunnelNames.isNotEmpty()) backend.setState(wg, Tunnel.State.DOWN, null) } catch (_: Exception) {}
+        stopOpenVpn()
+        stats?.cancel()
+        active = null
+    }
+
+    private fun stopOpenVpn() {
+        val i = Intent(app, OpenVPNService::class.java).setAction(OpenVPNService.START_SERVICE)
+        try {
+            app.bindService(i, object : ServiceConnection {
+                override fun onServiceConnected(n: ComponentName?, b: IBinder?) {
+                    try { IOpenVPNServiceInternal.Stub.asInterface(b).stopVPN(false) } catch (_: Exception) {}
+                    try { app.unbindService(this) } catch (_: Exception) {}
+                }
+                override fun onServiceDisconnected(n: ComponentName?) {}
+            }, Context.BIND_AUTO_CREATE)
+        } catch (_: Exception) {}
+    }
+
+    private fun humanError(e: Exception): String {
+        val m = e.message.orEmpty()
+        return when {
+            m.contains("HTTP") || e is java.io.IOException -> "Could not reach the server list. Check your internet and try again."
+            e is com.wireguard.android.backend.BackendException -> "Android stopped the tunnel. Allow the VPN permission and try again."
+            else -> "Could not start: ${m.take(120)}"
+        }
+    }
+
+    // Abhi bahar se kaunsa IP dikhta hai (VPN on ho to VPN ka)
+    suspend fun checkIp() {
+        try {
+            val j = JSONObject(Sources.http("https://ipwho.is/", timeout = 10000))
+            if (j.optBoolean("success", true)) {
+                val where = listOf(j.optString("city"), j.optString("country")).filter { it.isNotBlank() }.joinToString(", ")
+                ui.update { it.copy(ip = j.optString("ip"), ipWhere = where) }
+            }
+        } catch (_: Exception) {}
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/MainActivity.kt =====
+package com.yourvpn.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.yourvpn.app.ui.AboutScreen
+import com.yourvpn.app.ui.C
+import com.yourvpn.app.ui.HomeScreen
+import com.yourvpn.app.ui.ServersScreen
+
+class MainActivity : ComponentActivity() {
+
+    private var pending: Pair<Server, List<Server>>? = null
+    private var picked by mutableStateOf<Server?>(null)
+    private var screen by mutableStateOf("home")
+    private var pasteOpen by mutableStateOf(false)
+
+    // Android ki VPN ijazat
+    private val askVpn = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val p = pending; pending = null
+        if (r.resultCode == RESULT_OK && p != null) Engine.connect(p.first, p.second)
+        else toast("YOUR VPN needs the VPN permission to protect you")
+    }
+
+    private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importUri(uri)
+    }
+
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        Engine.init(this)
+        Repo.init(this)
+        picked = Prefs.lastServer?.let { if (it == Sources.WARP_SERVER.id) Sources.WARP_SERVER else null }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+
+        setContent {
+            val st by Engine.ui.collectAsState()
+            val list by Repo.state.collectAsState()
+
+            // Pichhla server list aate hi wapas
+            LaunchedEffect(list.servers) {
+                if (picked == null) Prefs.lastServer?.let { id -> Repo.find(id)?.let { picked = it } }
+            }
+            // App khulte hi connect (settings se)
+            var autoDone by remember { mutableStateOf(false) }
+            LaunchedEffect(list.loading) {
+                if (!autoDone && !list.loading && list.servers.size > 1 && Prefs.autoConnect && st.phase == Phase.OFF) { autoDone = true; power(st) }
+            }
+
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(C.bg2, C.bg, C.bg)))) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    BackHandler(screen != "home") { screen = "home" }
+                    AnimatedContent(screen, transitionSpec = {
+                        val dir = if (targetState == "home") -1 else 1
+                        (slideInHorizontally { it * dir / 5 } + fadeIn()) togetherWith (slideOutHorizontally { -it * dir / 5 } + fadeOut())
+                    }, label = "nav") { sc ->
+                        when (sc) {
+                            "servers" -> ServersScreen(
+                                list, (if (st.phase != Phase.OFF) st.server else picked)?.id,
+                                onBack = { screen = "home" },
+                                onPick = { s -> picked = s; Prefs.lastServer = s.id; screen = "home"; startVpn(s) },
+                                onRefresh = { Repo.refresh(true) },
+                                onImport = { pickFile.launch(arrayOf("*/*")) },
+                                onPaste = { pasteOpen = true },
+                                onDelete = { s -> Sources.removeMine(this@MainActivity, s); Repo.reloadMine() },
+                            )
+                            "about" -> AboutScreen(versionName(), onBack = { screen = "home" }, open = ::open, openVpnSettings = ::openVpnSettings)
+                            else -> HomeScreen(
+                                st, list, picked,
+                                onPower = { power(st) },
+                                onServers = { screen = "servers" },
+                                onSettings = { screen = "about" },
+                                onQuick = { s -> picked = s; Prefs.lastServer = s.id; startVpn(s) },
+                                open = ::open,
+                            )
+                        }
+                    }
+                }
+                if (pasteOpen) PasteDialog { name, text ->
+                    pasteOpen = false
+                    if (text != null) addConfig(name, text)
+                }
+            }
+        }
+    }
+
+    private fun power(st: VpnUi) {
+        when (st.phase) {
+            Phase.ON, Phase.CONNECTING -> Engine.disconnect()
+            else -> {
+                val s = picked ?: Repo.best()
+                startVpn(s)
+            }
+        }
+    }
+
+    private fun startVpn(s: Server) {
+        val backups = Repo.backupsFor(s)
+        val intent = VpnService.prepare(this)
+        if (intent != null) { pending = s to backups; askVpn.launch(intent) }
+        else Engine.connect(s, backups)
+    }
+
+    private fun importUri(uri: Uri) {
+        try {
+            val text = contentResolver.openInputStream(uri)?.use { it.readBytes() }?.let { String(it) } ?: return
+            if (text.length > 200_000) { toast("This file is too big to be a VPN config"); return }
+            var name = "My VPN"
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) name = c.getString(0).substringBeforeLast('.')
+            }
+            addConfig(name, text)
+        } catch (e: Exception) { toast("Could not read that file") }
+    }
+
+    private fun addConfig(name: String, text: String) {
+        val s = Sources.addMine(this, name, text)
+        if (s == null) { toast("That does not look like an OpenVPN or WireGuard config"); return }
+        Repo.reloadMine(); picked = s; Prefs.lastServer = s.id
+        toast("Added ${s.name}")
+    }
+
+    private fun open(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { toast("No browser found") }
+    }
+
+    private fun openVpnSettings() {
+        try { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) } catch (_: Exception) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
+    }
+
+    private fun versionName(): String = try { packageManager.getPackageInfo(packageName, 0).versionName?.removeSuffix("-o2") ?: "" } catch (_: Exception) { "" }
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+}
+
+@Composable
+private fun PasteDialog(done: (String, String?) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf("") }
+    val colors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = C.ink, unfocusedTextColor = C.ink, focusedBorderColor = C.gold2, unfocusedBorderColor = C.line,
+        cursorColor = C.gold2, focusedLabelColor = C.gold2, unfocusedLabelColor = C.mute,
+    )
+    AlertDialog(
+        onDismissRequest = { done("", null) },
+        containerColor = C.s1, shape = RoundedCornerShape(24.dp),
+        title = { Text("Paste a config", color = C.ink, fontWeight = FontWeight.Black) },
+        text = {
+            Column {
+                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, colors = colors, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(text, { text = it }, label = { Text("OpenVPN or WireGuard text") }, colors = colors,
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 140.dp, max = 260.dp))
+            }
+        },
+        confirmButton = { TextButton({ done(name.ifBlank { "My VPN" }, text) }) { Text("Add", color = C.gold2, fontWeight = FontWeight.Black) } },
+        dismissButton = { TextButton({ done("", null) }) { Text("Cancel", color = C.mute, fontWeight = FontWeight.Bold) } },
+    )
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/Model.kt =====
+package com.yourvpn.app
+
+import android.content.Context
+import android.content.SharedPreferences
+
+// Har server kahan se aaya
+enum class Source(val label: String, val short: String) {
+    VPNGATE("VPN Gate", "VPN Gate"),
+    VPNBOOK("VPNBook", "VPNBook"),
+    WARP("Cloudflare WARP", "WARP"),
+    MINE("My configs", "Mine"),
+}
+
+// Engine: OpenVPN (VPN Gate, VPNBook, apni .ovpn) ya WireGuard (WARP, apni .conf)
+enum class Kind { OPENVPN, WIREGUARD }
+
+data class Server(
+    val id: String,
+    val source: Source,
+    val kind: Kind,
+    val name: String,          // dikhane wala naam
+    val country: String,
+    val cc: String,            // do harf ka mulk code, jhande ke liye
+    val host: String = "",
+    val ping: Int = 0,         // ms, server ki apni report
+    val speedBps: Long = 0,    // VPN Gate ki naapi hui raftar
+    val sessions: Int = 0,
+    val score: Long = 0,
+    val config: String? = null, // OpenVPN ya WireGuard ka poora matn (VPNBook par connect ke waqt aata hai)
+    val user: String? = null,
+    val pass: String? = null,
+) {
+    // 0 se 4 tak signal ki pattiyan
+    val bars: Int get() = when {
+        source == Source.WARP -> 4
+        ping <= 0 -> 2
+        ping < 40 -> 4
+        ping < 90 -> 3
+        ping < 180 -> 2
+        else -> 1
+    }
+}
+
+fun flagOf(cc: String): String {
+    val c = cc.uppercase()
+    if (c.length != 2 || !c.all { it in 'A'..'Z' }) return "🌐" // globe
+    return String(Character.toChars(0x1F1E6 + (c[0] - 'A'))) + String(Character.toChars(0x1F1E6 + (c[1] - 'A')))
+}
+
+fun speedText(bps: Long): String = when {
+    bps <= 0 -> ""
+    bps >= 1_000_000 -> "${bps / 1_000_000} Mbps"
+    else -> "${bps / 1000} Kbps"
+}
+
+fun bytesText(b: Long): String = when {
+    b >= 1L shl 30 -> String.format("%.2f GB", b / 1073741824.0)
+    b >= 1L shl 20 -> String.format("%.1f MB", b / 1048576.0)
+    b >= 1024 -> String.format("%.0f KB", b / 1024.0)
+    else -> "$b B"
+}
+
+// Chhoti si settings (aakhri server, pasandida, WARP ki chabi)
+object Prefs {
+    lateinit var p: SharedPreferences
+    fun init(c: Context) { p = c.getSharedPreferences("yourvpn", Context.MODE_PRIVATE) }
+    var lastServer: String?
+        get() = p.getString("last", null)
+        set(v) { p.edit().putString("last", v).apply() }
+    var favs: Set<String>
+        get() = p.getStringSet("favs", emptySet()) ?: emptySet()
+        set(v) { p.edit().putStringSet("favs", v).apply() }
+    var warp: String?
+        get() = p.getString("warp", null)
+        set(v) { p.edit().putString("warp", v).apply() }
+    var autoConnect: Boolean
+        get() = p.getBoolean("auto", false)
+        set(v) { p.edit().putBoolean("auto", v).apply() }
+    var smart: Boolean
+        get() = p.getBoolean("smart", true)
+        set(v) { p.edit().putBoolean("smart", v).apply() }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/Repo.kt =====
+package com.yourvpn.app
+
+import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class ListState(
+    val servers: List<Server> = emptyList(),
+    val loading: Boolean = false,
+    val errors: Map<Source, String> = emptyMap(),
+    val counts: Map<Source, Int> = emptyMap(),
+)
+
+// Saare sources ek saath laata hai. Ek source gire to baqi phir bhi dikhte hain.
+object Repo {
+    val state = MutableStateFlow(ListState())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var app: Context
+
+    fun init(c: Context) { app = c.applicationContext; if (state.value.servers.isEmpty()) refresh(false) }
+
+    fun find(id: String): Server? = state.value.servers.firstOrNull { it.id == id }
+
+    fun refresh(force: Boolean = true) {
+        if (state.value.loading) return
+        state.update { it.copy(loading = true) }
+        scope.launch {
+            val gate = async { runCatching { Sources.vpnGate(app, force) } }
+            val book = async { runCatching { Sources.vpnBook() } }
+            val mine = runCatching { Sources.mine(app) }
+            val errs = HashMap<Source, String>()
+            val all = ArrayList<Server>()
+            all += Sources.WARP_SERVER
+            gate.await().onSuccess { all += it }.onFailure { errs[Source.VPNGATE] = "VPN Gate list did not load" }
+            book.await().onSuccess { all += it }.onFailure { errs[Source.VPNBOOK] = "VPNBook did not answer" }
+            mine.onSuccess { all += it }
+            val uniq = all.distinctBy { it.id }
+            state.value = ListState(
+                servers = uniq, loading = false, errors = errs,
+                counts = uniq.groupingBy { it.source }.eachCount(),
+            )
+        }
+    }
+
+    fun reloadMine() {
+        val others = state.value.servers.filter { it.source != Source.MINE }
+        val all = others + Sources.mine(app)
+        state.update { it.copy(servers = all, counts = all.groupingBy { s -> s.source }.eachCount()) }
+    }
+
+    // Sab se acha server: pehle VPN Gate ka top score, warna WARP
+    fun best(cc: String? = null): Server {
+        val list = state.value.servers
+        val pool = list.filter { it.source == Source.VPNGATE && (cc == null || it.cc == cc) }
+        return pool.maxByOrNull { it.score } ?: list.firstOrNull { it.source == Source.VPNBOOK && (cc == null || it.cc == cc) } ?: Sources.WARP_SERVER
+    }
+
+    // Smart connect ke liye usi mulk ke agle server
+    fun backupsFor(s: Server): List<Server> = when (s.source) {
+        Source.VPNGATE -> state.value.servers.filter { it.source == Source.VPNGATE && it.cc == s.cc && it.id != s.id }.sortedByDescending { it.score }
+        Source.VPNBOOK -> state.value.servers.filter { it.source == Source.VPNBOOK && it.cc == s.cc && it.id != s.id }
+        else -> emptyList()
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/Sources.kt =====
+package com.yourvpn.app
+
+import android.content.Context
+import android.util.Base64
+import com.wireguard.crypto.KeyPair
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+// Saare muft VPN sources ek jagah. Har source apni list deta hai, koi apna server nahi.
+object Sources {
+
+    private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36"
+
+    fun http(url: String, body: String? = null, headers: Map<String, String> = emptyMap(), timeout: Int = 20000): String {
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = timeout; c.readTimeout = timeout
+        c.setRequestProperty("User-Agent", UA)
+        headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+        if (body != null) {
+            c.requestMethod = "POST"; c.doOutput = true
+            c.outputStream.use { it.write(body.toByteArray()) }
+        }
+        val code = c.responseCode
+        val txt = (if (code in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        c.disconnect()
+        if (code !in 200..299) throw RuntimeException("HTTP $code")
+        return txt
+    }
+
+    // ---------------- VPN Gate (University of Tsukuba, Japan) ----------------
+    // Duniya bhar ke volunteers ke OpenVPN servers. List ek CSV hai jis mein har server ki config base64 mein.
+    fun vpnGate(ctx: Context, force: Boolean = false): List<Server> {
+        val cache = File(ctx.filesDir, "vpngate.csv")
+        val fresh = cache.exists() && System.currentTimeMillis() - cache.lastModified() < 45 * 60_000
+        val csv = if (fresh && !force) cache.readText() else try {
+            http("http://www.vpngate.net/api/iphone/", timeout = 30000).also { cache.writeText(it) }
+        } catch (e: Exception) {
+            if (cache.exists()) cache.readText() else throw e
+        }
+        val out = ArrayList<Server>()
+        for (line in csv.lineSequence()) {
+            if (line.isBlank() || line.startsWith("*") || line.startsWith("#")) continue
+            val p = line.split(',')
+            if (p.size < 15) continue
+            val b64 = p.last().trim()
+            if (b64.length < 100) continue
+            val conf = try { String(Base64.decode(b64, Base64.DEFAULT)) } catch (e: Exception) { continue }
+            val cc = p[6].trim().uppercase()
+            out += Server(
+                id = "vg:" + p[0].trim(),
+                source = Source.VPNGATE, kind = Kind.OPENVPN,
+                name = p[0].trim(), country = p[5].trim().ifEmpty { cc }, cc = cc,
+                host = p[1].trim(),
+                ping = p[3].trim().toIntOrNull() ?: 0,
+                speedBps = p[4].trim().toLongOrNull() ?: 0,
+                sessions = p[7].trim().toIntOrNull() ?: 0,
+                score = p[2].trim().toLongOrNull() ?: 0,
+                config = fixOvpn(conf),
+            )
+        }
+        return out.sortedByDescending { it.score }
+    }
+
+    // Purani configs ko naye OpenVPN 2.6 ke saath chalane ke liye cipher ki fehrist
+    private fun fixOvpn(conf: String): String {
+        val lines = conf.lines().filterNot { it.trim().startsWith("#") || it.trim().startsWith(";") }
+        val sb = StringBuilder(lines.joinToString("\n"))
+        if (!conf.contains("data-ciphers")) sb.append("\ndata-ciphers AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305:AES-128-CBC:AES-256-CBC\n")
+        return sb.toString()
+    }
+
+    // ---------------- VPNBook ----------------
+    // Muft OpenVPN, ek hi login (vpnbook) aur password jo un ke safhe par likha hota hai aur badalta rehta hai.
+    private val VB_COUNTRY = mapOf(
+        "us" to ("United States" to "US"), "ca" to ("Canada" to "CA"), "uk" to ("United Kingdom" to "GB"),
+        "de" to ("Germany" to "DE"), "fr" to ("France" to "FR"), "pl" to ("Poland" to "PL"),
+    )
+
+    fun vpnBook(): List<Server> {
+        val page = http("https://www.vpnbook.com/freevpn/openvpn")
+        val pass = Regex("Password:\\s*([A-Za-z0-9]{4,20})").findAll(page).map { it.groupValues[1] }
+            .firstOrNull { it.lowercase() != "password" } ?: throw RuntimeException("VPNBook password not found")
+        val hosts = Regex("\\b([a-z]{2})(\\d{1,4})\\.vpnbook\\.com").findAll(page)
+            .map { it.value }.distinct().toList()
+        return hosts.mapNotNull { h ->
+            val pre = h.take(2)
+            val (country, cc) = VB_COUNTRY[pre] ?: return@mapNotNull null
+            Server(
+                id = "vb:$h", source = Source.VPNBOOK, kind = Kind.OPENVPN,
+                name = h.substringBefore('.').uppercase(), country = country, cc = cc, host = h,
+                user = "vpnbook", pass = pass,
+            )
+        }
+    }
+
+    // Connect ke waqt VPNBook ki taza config
+    fun vpnBookConfig(host: String): String =
+        http("https://www.vpnbook.com/api/openvpn?hostname=$host&protocol=tcp443")
+            .let { if (!it.contains("<ca>")) throw RuntimeException("VPNBook did not send a config") else it }
+
+    // ---------------- Cloudflare WARP ----------------
+    // Cloudflare ka muft WARP. Har phone apni WireGuard chabi bana kar khud register hota hai (ek dafa).
+    val WARP_SERVER = Server(
+        id = "warp", source = Source.WARP, kind = Kind.WIREGUARD,
+        name = "Cloudflare WARP", country = "Fastest nearby", cc = "",
+        host = "engage.cloudflareclient.com",
+    )
+
+    fun warpConfig(): String {
+        Prefs.warp?.let { return it }
+        val kp = KeyPair()
+        val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val body = JSONObject()
+            .put("key", kp.publicKey.toBase64())
+            .put("install_id", "").put("fcm_token", "")
+            .put("tos", fmt.format(Date()))
+            .put("model", "Android").put("type", "Android").put("locale", "en_US")
+            .toString()
+        val res = JSONObject(
+            http(
+                "https://api.cloudflareclient.com/v0a2158/reg", body,
+                mapOf("Content-Type" to "application/json", "CF-Client-Version" to "a-6.10-2158"),
+            )
+        )
+        val cfg = res.getJSONObject("config")
+        val addr = cfg.getJSONObject("interface").getJSONObject("addresses")
+        val peer = cfg.getJSONArray("peers").getJSONObject(0)
+        val ep = peer.getJSONObject("endpoint").optString("host", "engage.cloudflareclient.com:2408")
+        val conf = """
+            [Interface]
+            PrivateKey = ${kp.privateKey.toBase64()}
+            Address = ${addr.getString("v4")}/32, ${addr.getString("v6")}/128
+            DNS = 1.1.1.1, 1.0.0.1, 2606:4700:4700::1111
+            MTU = 1280
+
+            [Peer]
+            PublicKey = ${peer.getString("public_key")}
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = $ep
+        """.trimIndent()
+        Prefs.warp = conf
+        return conf
+    }
+
+    // ---------------- Apni configs ----------------
+    // Koi bhi muft provider (ProtonVPN free, apna server, dost ki config): .ovpn ya WireGuard .conf
+    private fun mineDir(ctx: Context) = File(ctx.filesDir, "mine").apply { mkdirs() }
+
+    fun mine(ctx: Context): List<Server> = mineDir(ctx).listFiles().orEmpty().sortedBy { it.name }.map { f ->
+        val txt = f.readText()
+        val wg = txt.contains("[Interface]")
+        val host = Regex(if (wg) "(?im)^\\s*Endpoint\\s*=\\s*([^:\\s]+)" else "(?im)^\\s*remote\\s+(\\S+)").find(txt)?.groupValues?.get(1) ?: ""
+        Server(
+            id = "my:" + f.name, source = Source.MINE, kind = if (wg) Kind.WIREGUARD else Kind.OPENVPN,
+            name = f.nameWithoutExtension, country = if (wg) "WireGuard" else "OpenVPN", cc = "",
+            host = host, config = txt,
+        )
+    }
+
+    fun addMine(ctx: Context, name: String, text: String): Server? {
+        val wg = text.contains("[Interface]") && text.contains("[Peer]")
+        val ovpn = Regex("(?im)^\\s*remote\\s+\\S+").containsMatchIn(text)
+        if (!wg && !ovpn) return null
+        val clean = name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().take(40).ifEmpty { "My VPN" }
+        var f = File(mineDir(ctx), clean + if (wg) ".conf" else ".ovpn")
+        var i = 2
+        while (f.exists()) { f = File(mineDir(ctx), "$clean $i" + if (wg) ".conf" else ".ovpn"); i++ }
+        f.writeText(text)
+        return mine(ctx).firstOrNull { it.id == "my:" + f.name }
+    }
+
+    fun removeMine(ctx: Context, s: Server) { File(mineDir(ctx), s.id.removePrefix("my:")).delete() }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/ui/About.kt =====
+package com.yourvpn.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yourvpn.app.Prefs
+
+// Source code AlphaPost ke blog par share hota hai (Naveed, 28 Nov)
+const val REPO = "https://alphapost.io/blog"
+
+@Composable
+fun AboutScreen(version: String, onBack: () -> Unit, open: (String) -> Unit, openVpnSettings: () -> Unit) {
+    var smart by remember { mutableStateOf(Prefs.smart) }
+    var auto by remember { mutableStateOf(Prefs.autoConnect) }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Slab(radius = 15.dp, depth = 4.dp, onClick = onBack) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Ico(I.BACK, C.ink2, 20.dp) } }
+            Spacer(Modifier.width(12.dp))
+            Text("Settings", color = C.ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+        }
+
+        Head("Connection")
+        Toggle("Smart connect", "If a server does not answer, try the next one in the same country", smart) { smart = it; Prefs.smart = it }
+        Spacer(Modifier.height(10.dp))
+        Toggle("Connect when I open the app", "Uses your last server", auto) { auto = it; Prefs.autoConnect = it }
+        Spacer(Modifier.height(10.dp))
+        Row1(I.LOCK, C.green2, "Always on and kill switch", "Open Android VPN settings, pick YOUR VPN, turn on Always on and Block connections without VPN", openVpnSettings)
+
+        Head("Free sources inside")
+        Source1("VPN Gate", "Volunteer servers in many countries, run by the University of Tsukuba, Japan. OpenVPN.", C.blue2) { open("https://www.vpngate.net/en/") }
+        Spacer(Modifier.height(10.dp))
+        Source1("VPNBook", "Free OpenVPN servers in the US, Canada, UK, Germany and France. Login is filled for you.", C.cyan) { open("https://www.vpnbook.com/") }
+        Spacer(Modifier.height(10.dp))
+        Source1("Cloudflare WARP", "Fast WireGuard tunnel on Cloudflare's network, nearest location, no data limit.", C.gold2) { open("https://one.one.one.one/") }
+        Spacer(Modifier.height(10.dp))
+        Source1("My configs", "Add any .ovpn or WireGuard file from a free provider like ProtonVPN Free, or your own server.", C.green2) { open("https://protonvpn.com/free-vpn") }
+
+        Head("Good to know")
+        Note("These are free public servers run by other people. Use them to open blocked sites and stay safer on public WiFi. For banking, keep the site on HTTPS.")
+        Spacer(Modifier.height(8.dp))
+        Note("YOUR VPN has no account and no server of its own, and keeps no logs. The server you pick can see your traffic like any VPN can.")
+
+        Head("Open source")
+        Row1(I.CODE, C.gold2, "Source code", "Free under GPL. Get it on the AlphaPost blog. Built on OpenVPN for Android and WireGuard.", { open(REPO) })
+
+        Spacer(Modifier.height(18.dp))
+        ChannelCard(open)
+        MadeBy(open)
+        Text("Version $version", color = C.dim, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.fillMaxWidth().padding(bottom = 18.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+    }
+}
+
+@Composable
+private fun Head(t: String) = Text(t, color = C.ink2, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 8.dp))
+
+@Composable
+private fun Toggle(title: String, sub: String, on: Boolean, set: (Boolean) -> Unit) {
+    Slab(Modifier.fillMaxWidth(), radius = 18.dp, depth = 5.dp, onClick = { set(!on) }) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(sub, color = C.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Spacer(Modifier.width(10.dp))
+            // 3D switch
+            Box(Modifier.width(52.dp).height(30.dp).clip(RoundedCornerShape(15.dp)).background(if (on) C.green2 else C.s3), contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+                Box(Modifier.padding(3.dp).size(24.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.White, Color(0xFFD9E0EE)))))
+            }
+        }
+    }
+}
+
+@Composable
+private fun Row1(ic: I, col: Color, title: String, sub: String, click: () -> Unit) {
+    Slab(Modifier.fillMaxWidth(), radius = 18.dp, depth = 5.dp, onClick = click) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(col.copy(alpha = .15f)), contentAlignment = Alignment.Center) { Ico(ic, col, 19.dp) }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(sub, color = C.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Ico(I.CHEV, C.dim, 16.dp)
+        }
+    }
+}
+
+@Composable
+private fun Source1(name: String, sub: String, col: Color, click: () -> Unit) {
+    Slab(Modifier.fillMaxWidth(), radius = 18.dp, depth = 5.dp, border = col.copy(alpha = .3f), onClick = click) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(col))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(sub, color = C.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Ico(I.CHEV, C.dim, 16.dp)
+        }
+    }
+}
+
+@Composable
+private fun Note(t: String) {
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.s1).padding(13.dp)) {
+        Text(t, color = C.ink2, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, lineHeight = 18.sp)
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/ui/Home.kt =====
+package com.yourvpn.app.ui
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yourvpn.app.ListState
+import com.yourvpn.app.Phase
+import com.yourvpn.app.Server
+import com.yourvpn.app.Source
+import com.yourvpn.app.VpnUi
+import com.yourvpn.app.bytesText
+import com.yourvpn.app.flagOf
+import kotlinx.coroutines.delay
+
+@Composable
+fun HomeScreen(
+    st: VpnUi, list: ListState, picked: Server?,
+    onPower: () -> Unit, onServers: () -> Unit, onSettings: () -> Unit,
+    onQuick: (Server) -> Unit, open: (String) -> Unit,
+) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+        // ---- sar ----
+        Row(Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Logo(38.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("YOUR VPN", color = C.ink, fontSize = 21.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp)
+                Text("Free. Fast. Open source.", color = C.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Slab(top = C.s2, bottom = C.s1, radius = 15.dp, depth = 4.dp, onClick = onSettings) {
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Ico(I.GEAR, C.ink2, 20.dp) }
+            }
+        }
+
+        // ---- halat ki patti ----
+        val (word, col) = when (st.phase) {
+            Phase.ON -> "Protected" to C.green2
+            Phase.CONNECTING -> "Connecting" to C.blue2
+            Phase.ERROR -> "Not connected" to C.red2
+            Phase.OFF -> "Not protected" to C.gold2
+        }
+        Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+            Row(
+                Modifier.clip(RoundedCornerShape(30.dp)).background(col.copy(alpha = .12f)).border(1.dp, col.copy(alpha = .4f), RoundedCornerShape(30.dp))
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(9.dp).clip(CircleShape).background(col))
+                Spacer(Modifier.width(8.dp))
+                Ico(if (st.phase == Phase.ON) I.SHIELD else I.LOCK, col, 15.dp)
+                Spacer(Modifier.width(6.dp))
+                Text(word, color = col, fontWeight = FontWeight.Black, fontSize = 14.sp)
+            }
+        }
+
+        // ---- power ----
+        Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+            PowerButton(st.phase, onPower)
+        }
+
+        // ---- waqt aur paighaam ----
+        var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(st.phase) { while (st.phase == Phase.ON) { now = System.currentTimeMillis(); delay(1000) } }
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            AnimatedContent(st.phase, label = "t") { ph ->
+                when (ph) {
+                    Phase.ON -> Text(clock((now - st.since).coerceAtLeast(0)), color = C.ink, fontSize = 38.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                    Phase.CONNECTING -> Text(st.msg.ifEmpty { "Connecting" } + "…", color = C.blue1, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                    Phase.ERROR -> Text("Tap to try again", color = C.red1, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                    Phase.OFF -> Text("Tap to connect", color = C.ink, fontSize = 22.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            val sub = when (st.phase) {
+                Phase.ERROR -> st.msg
+                Phase.ON -> if (st.ip.isNotEmpty()) "Your IP ${st.ip}" + if (st.ipWhere.isNotEmpty()) "  ·  ${st.ipWhere}" else "" else "Your traffic is going through the tunnel"
+                else -> if (st.ip.isNotEmpty()) "Your real IP ${st.ip}" + if (st.ipWhere.isNotEmpty()) "  ·  ${st.ipWhere}" else "" else "One tap, no sign up, no limits"
+            }
+            Text(sub, color = if (st.phase == Phase.ERROR) C.red1 else C.mute, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp, start = 10.dp, end = 10.dp))
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // ---- raftar ----
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            StatCard(Modifier.weight(1f), I.DOWN, "Download", rateText(st.rxRate), bytesText(st.rx), C.green2)
+            StatCard(Modifier.weight(1f), I.UP, "Upload", rateText(st.txRate), bytesText(st.tx), C.blue2)
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // ---- chuna hua server ----
+        val s = st.server.takeIf { st.phase != Phase.OFF } ?: picked
+        Slab(Modifier.fillMaxWidth(), onClick = onServers) {
+            Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (s == null) {
+                    Box(Modifier.size(46.dp).clip(CircleShape).background(C.gold2.copy(alpha = .15f)), contentAlignment = Alignment.Center) { Ico(I.BOLT, C.gold2, 22.dp) }
+                } else ServerFlag(s, 46.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(if (s == null) "Fastest server" else s.country, color = C.ink, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (s != null) { Pill(s.source.short, srcColor(s.source)); Spacer(Modifier.width(6.dp)) }
+                        Text(if (s == null) "We pick the best one for you" else s.name, color = C.mute, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Text("Change", color = C.gold2, fontWeight = FontWeight.Black, fontSize = 13.sp)
+                Ico(I.CHEV, C.gold2, 16.dp)
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // ---- jaldi chunav ----
+        Text("Quick connect", color = C.ink2, fontSize = 13.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        val quick = remember(list.servers) { quickList(list) }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            quick.take(4).forEach { q ->
+                Slab(Modifier.weight(1f), radius = 16.dp, depth = 5.dp, onClick = { onQuick(q) }) {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        ServerFlag(q, 34.dp)
+                        Spacer(Modifier.height(5.dp))
+                        Text(if (q.source == Source.WARP) "WARP" else q.cc, color = C.ink, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
+                    }
+                }
+            }
+        }
+
+        // ---- kitne server ----
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CountTile(Modifier.weight(1f), "${list.servers.size}", "Free servers", C.gold2)
+            CountTile(Modifier.weight(1f), "${list.servers.map { it.cc }.filter { it.isNotEmpty() }.distinct().size}", "Countries", C.blue2)
+            CountTile(Modifier.weight(1f), "${list.servers.map { it.source }.distinct().size}", "Free sources", C.green2)
+        }
+
+        Spacer(Modifier.height(18.dp))
+        ChannelCard(open)
+        MadeBy(open)
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun StatCard(m: Modifier, ic: I, label: String, rate: String, total: String, col: Color) {
+    Slab(m, radius = 18.dp) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(col.copy(alpha = .15f)), contentAlignment = Alignment.Center) { Ico(ic, col, 18.dp) }
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(label, color = C.mute, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Text(rate, color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Black)
+                Text(total, color = C.dim, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CountTile(m: Modifier, n: String, label: String, col: Color) {
+    Slab(m, radius = 16.dp, depth = 5.dp) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 11.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(n, color = col, fontSize = 20.sp, fontWeight = FontWeight.Black)
+            Text(label, color = C.mute, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun ServerFlag(s: Server, size: androidx.compose.ui.unit.Dp) {
+    if (s.source == Source.WARP) {
+        Box(Modifier.size(size).clip(CircleShape).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(C.gold1, C.gold3))), contentAlignment = Alignment.Center) {
+            Ico(I.BOLT, Color(0xFF2A1A00), size * .5f)
+        }
+    } else if (s.source == Source.MINE) {
+        Box(Modifier.size(size).clip(CircleShape).background(C.green2.copy(alpha = .16f)).border(2.dp, C.green2.copy(alpha = .5f), CircleShape), contentAlignment = Alignment.Center) {
+            Ico(I.FILE, C.green2, size * .46f)
+        }
+    } else FlagBadge(flagOf(s.cc), size, srcColor(s.source).copy(alpha = .45f))
+}
+
+// WARP + sab se ache teen mulk
+private fun quickList(l: ListState): List<Server> {
+    val out = ArrayList<Server>()
+    l.servers.firstOrNull { it.source == Source.WARP }?.let { out += it }
+    val gate = l.servers.filter { it.source == Source.VPNGATE }
+    for (cc in listOf("JP", "US", "KR", "GB", "DE", "CA", "SG")) {
+        gate.filter { it.cc == cc }.maxByOrNull { it.score }?.let { out += it }
+            ?: l.servers.firstOrNull { it.source == Source.VPNBOOK && it.cc == cc }?.let { out += it }
+        if (out.size >= 4) break
+    }
+    return out
+}
+
+fun clock(ms: Long): String {
+    val s = ms / 1000
+    return String.format("%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
+}
+
+fun rateText(bps: Long): String = when {
+    bps >= 1 shl 20 -> String.format("%.1f MB/s", bps / 1048576.0)
+    bps >= 1024 -> String.format("%.0f KB/s", bps / 1024.0)
+    else -> "$bps B/s"
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/ui/Parts.kt =====
+package com.yourvpn.app.ui
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yourvpn.app.Phase
+import de.blinkt.openvpn.R
+
+// ---------------- 3D slab: neeche moti kinari, upar chamakti satah ----------------
+@Composable
+fun Slab(
+    modifier: Modifier = Modifier,
+    top: Color = C.s2,
+    bottom: Color = C.s1,
+    edge: Color = C.edge,
+    radius: Dp = 22.dp,
+    depth: Dp = 6.dp,
+    border: Color = C.line,
+    onClick: (() -> Unit)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val d by animateDpAsState(if (pressed && onClick != null) depth / 3 else depth, tween(90), label = "d")
+    Box(modifier.padding(bottom = depth)) {
+        val shape = RoundedCornerShape(radius)
+        // kinari (3D ki gehrai)
+        Box(
+            Modifier.matchParentSize().offset(y = depth).clip(shape).background(edge)
+        )
+        Box(
+            Modifier
+                .matchParentSize()
+                .offset(y = depth - d)
+                .clip(shape)
+                .background(Brush.verticalGradient(listOf(top, bottom)))
+                .border(1.dp, border, shape)
+        )
+        Box(
+            Modifier
+                .offset(y = depth - d)
+                .clip(shape)
+                .then(if (onClick != null) Modifier.clickable(src, null) { onClick() } else Modifier)
+                .drawBehind {
+                    // upar ki patli chamak
+                    drawRoundRect(
+                        Color.White.copy(alpha = .07f), topLeft = Offset(size.width * .04f, 1.5f),
+                        size = Size(size.width * .92f, 1.5.dp.toPx()), cornerRadius = CornerRadius(2f),
+                    )
+                },
+            content = content,
+        )
+    }
+}
+
+// ---------------- apne chhote nishan (koi icon library nahi) ----------------
+enum class I { BACK, SEARCH, STAR, STAR_ON, REFRESH, GEAR, PLUS, CHECK, SHIELD, BOLT, GLOBE, DOWN, UP, PLAY, CLOSE, CHEV, LOCK, FILE, TRASH, CODE, CLOCK }
+
+@Composable
+fun Ico(i: I, color: Color = C.ink, size: Dp = 20.dp, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(size)) { drawIco(i, color) }
+}
+
+fun DrawScope.drawIco(i: I, color: Color) {
+    val w = size.width; val h = size.height
+    val st = Stroke(width = w * .1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    fun p(vararg pts: Float) = Path().apply { moveTo(pts[0] * w, pts[1] * h); var k = 2; while (k < pts.size) { lineTo(pts[k] * w, pts[k + 1] * h); k += 2 } }
+    when (i) {
+        I.BACK -> drawPath(p(.62f, .2f, .32f, .5f, .62f, .8f), color, style = st)
+        I.CHEV -> drawPath(p(.4f, .22f, .68f, .5f, .4f, .78f), color, style = st)
+        I.SEARCH -> { drawCircle(color, w * .28f, Offset(w * .44f, h * .44f), style = st); drawLine(color, Offset(w * .65f, h * .65f), Offset(w * .86f, h * .86f), w * .1f, StrokeCap.Round) }
+        I.STAR, I.STAR_ON -> {
+            val path = Path(); for (k in 0 until 10) {
+                val r = if (k % 2 == 0) w * .45f else w * .2f; val a = Math.toRadians(-90.0 + k * 36)
+                val x = w / 2 + r * Math.cos(a).toFloat(); val y = h * .54f + r * Math.sin(a).toFloat()
+                if (k == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }; path.close()
+            if (i == I.STAR_ON) drawPath(path, color) else drawPath(path, color, style = Stroke(w * .08f, join = StrokeJoin.Round))
+        }
+        I.REFRESH -> { drawArc(color, 40f, 290f, false, Offset(w * .18f, h * .18f), Size(w * .64f, h * .64f), style = st); drawPath(p(.62f, .08f, .84f, .2f, .66f, .36f), color, style = st) }
+        I.GEAR -> {
+            for (k in 0 until 8) { val a = Math.toRadians(k * 45.0); drawLine(color, Offset(w / 2 + w * .3f * Math.cos(a).toFloat(), h / 2 + h * .3f * Math.sin(a).toFloat()), Offset(w / 2 + w * .44f * Math.cos(a).toFloat(), h / 2 + h * .44f * Math.sin(a).toFloat()), w * .13f, StrokeCap.Round) }
+            drawCircle(color, w * .27f, style = Stroke(w * .1f)); drawCircle(color, w * .09f)
+        }
+        I.PLUS -> { drawLine(color, Offset(w * .5f, h * .18f), Offset(w * .5f, h * .82f), w * .11f, StrokeCap.Round); drawLine(color, Offset(w * .18f, h * .5f), Offset(w * .82f, h * .5f), w * .11f, StrokeCap.Round) }
+        I.CLOSE -> { drawLine(color, Offset(w * .24f, h * .24f), Offset(w * .76f, h * .76f), w * .11f, StrokeCap.Round); drawLine(color, Offset(w * .76f, h * .24f), Offset(w * .24f, h * .76f), w * .11f, StrokeCap.Round) }
+        I.CHECK -> drawPath(p(.2f, .52f, .42f, .74f, .82f, .28f), color, style = Stroke(w * .13f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        I.SHIELD -> { val s = p(.5f, .08f, .86f, .22f, .82f, .56f, .5f, .92f, .18f, .56f, .14f, .22f).apply { close() }; drawPath(s, color, style = st); drawPath(p(.34f, .5f, .46f, .62f, .68f, .38f), color, style = st) }
+        I.BOLT -> drawPath(p(.58f, .06f, .22f, .56f, .48f, .56f, .4f, .94f, .78f, .42f, .52f, .42f).apply { close() }, color)
+        I.GLOBE -> { drawCircle(color, w * .4f, style = st); drawOval(color, Offset(w * .32f, h * .1f), Size(w * .36f, h * .8f), style = Stroke(w * .08f)); drawLine(color, Offset(w * .12f, h * .5f), Offset(w * .88f, h * .5f), w * .08f) }
+        I.DOWN -> { drawLine(color, Offset(w * .5f, h * .14f), Offset(w * .5f, h * .8f), w * .12f, StrokeCap.Round); drawPath(p(.22f, .54f, .5f, .84f, .78f, .54f), color, style = Stroke(w * .12f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+        I.UP -> { drawLine(color, Offset(w * .5f, h * .86f), Offset(w * .5f, h * .2f), w * .12f, StrokeCap.Round); drawPath(p(.22f, .46f, .5f, .16f, .78f, .46f), color, style = Stroke(w * .12f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
+        I.PLAY -> drawPath(p(.34f, .2f, .8f, .5f, .34f, .8f).apply { close() }, color)
+        I.LOCK -> { drawRoundRect(color, Offset(w * .2f, h * .44f), Size(w * .6f, h * .46f), CornerRadius(w * .1f)); drawArc(color, 180f, 180f, false, Offset(w * .3f, h * .14f), Size(w * .4f, h * .5f), style = st) }
+        I.FILE -> { drawPath(p(.24f, .08f, .6f, .08f, .8f, .28f, .8f, .92f, .24f, .92f).apply { close() }, color, style = st); drawLine(color, Offset(w * .38f, h * .58f), Offset(w * .66f, h * .58f), w * .08f, StrokeCap.Round); drawLine(color, Offset(w * .38f, h * .74f), Offset(w * .6f, h * .74f), w * .08f, StrokeCap.Round) }
+        I.TRASH -> { drawLine(color, Offset(w * .16f, h * .24f), Offset(w * .84f, h * .24f), w * .1f, StrokeCap.Round); drawPath(p(.26f, .3f, .32f, .9f, .68f, .9f, .74f, .3f), color, style = st); drawLine(color, Offset(w * .4f, h * .1f), Offset(w * .6f, h * .1f), w * .1f, StrokeCap.Round) }
+        I.CODE -> { drawPath(p(.34f, .26f, .1f, .5f, .34f, .74f), color, style = st); drawPath(p(.66f, .26f, .9f, .5f, .66f, .74f), color, style = st) }
+        I.CLOCK -> { drawCircle(color, w * .4f, style = st); drawPath(p(.5f, .26f, .5f, .52f, .68f, .62f), color, style = st) }
+    }
+}
+
+// ---------------- Bara 3D power button ----------------
+@Composable
+fun PowerButton(phase: Phase, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val (c1, c2, c3, ce) = when (phase) {
+        Phase.ON -> listOf(C.green1, C.green2, C.green3, C.greenEdge)
+        Phase.CONNECTING -> listOf(C.blue1, C.blue2, C.blue3, C.blueEdge)
+        Phase.ERROR -> listOf(C.red1, C.red2, C.red3, C.redEdge)
+        Phase.OFF -> listOf(C.gold1, C.gold2, C.gold3, C.goldEdge)
+    }
+    val a1 by animateColorAsState(c1, tween(500), label = "a1")
+    val a2 by animateColorAsState(c2, tween(500), label = "a2")
+    val a3 by animateColorAsState(c3, tween(500), label = "a3")
+    val ae by animateColorAsState(ce, tween(500), label = "ae")
+    val inf = rememberInfiniteTransition(label = "pw")
+    val pulse by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(2200, easing = LinearEasing)), label = "p")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "s")
+    val breathe by inf.animateFloat(.97f, 1.03f, infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "b")
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val press by animateDpAsState(if (pressed) 10.dp else 0.dp, tween(90), label = "pr")
+
+    Box(modifier.size(260.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val cx = size.width / 2; val cy = size.height / 2 - 6.dp.toPx()
+            val r = size.width * .3f
+            // phailti lehrein
+            if (phase != Phase.OFF) for (k in 0..2) {
+                val t = (pulse + k / 3f) % 1f
+                drawCircle(a2.copy(alpha = (1 - t) * .28f), r * (1f + t * .62f), Offset(cx, cy + 8.dp.toPx()), style = Stroke(2.dp.toPx()))
+            }
+            // halki roshni peeche
+            drawCircle(Brush.radialGradient(listOf(a2.copy(alpha = .35f), Color.Transparent), Offset(cx, cy), r * 1.7f), r * 1.7f, Offset(cx, cy))
+            // track ki ring
+            drawCircle(C.s3, r * 1.18f, Offset(cx, cy + 10.dp.toPx()), style = Stroke(10.dp.toPx()))
+            drawCircle(C.s2, r * 1.18f, Offset(cx, cy), style = Stroke(10.dp.toPx()))
+            if (phase == Phase.CONNECTING) {
+                drawArc(Brush.sweepGradient(listOf(Color.Transparent, a1, a2), Offset(cx, cy)), spin, 120f, false,
+                    Offset(cx - r * 1.18f, cy - r * 1.18f), Size(r * 2.36f, r * 2.36f), style = Stroke(10.dp.toPx(), cap = StrokeCap.Round))
+            } else if (phase == Phase.ON) {
+                drawCircle(a2, r * 1.18f, Offset(cx, cy), style = Stroke(10.dp.toPx()))
+            }
+        }
+        val faceScale = if (phase == Phase.ON) breathe else 1f
+        Box(
+            Modifier.size(156.dp).scale(faceScale).clickable(src, null) { onClick() },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val depth = 14.dp.toPx(); val pr = press.toPx()
+                val r = size.width / 2 - depth / 2
+                val c = Offset(size.width / 2, size.height / 2 - depth / 2)
+                // saya
+                drawOval(Color.Black.copy(alpha = .45f), Offset(c.x - r * .9f, c.y + r * .82f + depth), Size(r * 1.8f, r * .34f))
+                // kinari
+                drawCircle(ae, r, Offset(c.x, c.y + depth))
+                val f = Offset(c.x, c.y + pr)
+                // satah
+                drawCircle(Brush.radialGradient(listOf(a1, a2, a3), Offset(f.x - r * .35f, f.y - r * .45f), r * 1.6f), r, f)
+                // andar ki ring aur chamak
+                drawCircle(Color.White.copy(alpha = .22f), r * .97f, f, style = Stroke(2.dp.toPx()))
+                drawOval(Color.White.copy(alpha = .28f), Offset(f.x - r * .55f, f.y - r * .86f), Size(r * 1.1f, r * .42f))
+                // power ka nishan
+                val ic = Color(0xFF1B1300).copy(alpha = .9f)
+                val ir = r * .38f
+                drawArc(if (phase == Phase.OFF) ic else Color.White, -55f, 290f, false, Offset(f.x - ir, f.y - ir), Size(ir * 2, ir * 2),
+                    style = Stroke(r * .13f, cap = StrokeCap.Round))
+                drawLine(if (phase == Phase.OFF) ic else Color.White, Offset(f.x, f.y - ir * 1.25f), Offset(f.x, f.y - ir * .2f), r * .13f, StrokeCap.Round)
+            }
+        }
+    }
+}
+
+// ---------------- jhanda gol dabbe mein ----------------
+@Composable
+fun FlagBadge(flag: String, size: Dp = 44.dp, ring: Color = C.line, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(C.s3, C.s1))).border(2.dp, ring, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { Text(flag, fontSize = (size.value * .5f).sp) }
+}
+
+@Composable
+fun Bars(n: Int, color: Color = C.green2) {
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        for (k in 1..4) Box(Modifier.width(4.dp).height((4 + k * 3).dp).clip(RoundedCornerShape(2.dp)).background(if (k <= n) color else C.s3))
+    }
+}
+
+@Composable
+fun Pill(text: String, color: Color, solid: Boolean = false) {
+    Box(
+        Modifier.clip(RoundedCornerShape(8.dp)).background(if (solid) color else color.copy(alpha = .14f)).padding(horizontal = 7.dp, vertical = 3.dp)
+    ) { Text(text, color = if (solid) Color(0xFF1B1300) else color, fontSize = 10.5.sp, fontWeight = FontWeight.Black) }
+}
+
+// ---------------- YOUR VPN ka logo: sunehri 3D dhaal ----------------
+@Composable
+fun Logo(size: Dp = 40.dp) {
+    Canvas(Modifier.size(size)) {
+        val w = this.size.width; val h = this.size.height
+        fun shield(dy: Float) = Path().apply {
+            moveTo(w * .5f, h * .04f + dy); lineTo(w * .9f, h * .2f + dy); cubicTo(w * .9f, h * .62f + dy, w * .72f, h * .82f + dy, w * .5f, h * .96f + dy)
+            cubicTo(w * .28f, h * .82f + dy, w * .1f, h * .62f + dy, w * .1f, h * .2f + dy); close()
+        }
+        drawPath(shield(0f).apply { translate(Offset(0f, h * .05f)) }, C.goldEdge)
+        drawPath(shield(0f), Brush.linearGradient(listOf(C.gold1, C.gold2, C.gold3), Offset(0f, 0f), Offset(w, h)))
+        drawPath(shield(0f), Color.White.copy(alpha = .35f), style = Stroke(w * .03f))
+        val y = Path().apply { moveTo(w * .32f, h * .3f); lineTo(w * .5f, h * .52f); lineTo(w * .68f, h * .3f); moveTo(w * .5f, h * .52f); lineTo(w * .5f, h * .74f) }
+        drawPath(y, Color(0xFF2A1A00), style = Stroke(w * .11f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+// ---------------- SHAHG channel ka card (Eagle Clips jaisa) ----------------
+const val CHANNEL = "https://www.youtube.com/@shahgideas?sub_confirmation=1"
+
+@Composable
+fun ChannelCard(open: (String) -> Unit) {
+    val inf = rememberInfiniteTransition(label = "ch")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(4000, easing = LinearEasing)), label = "r")
+    Slab(Modifier.fillMaxWidth(), top = Color(0xFF2A1416), bottom = Color(0xFF1A0E12), edge = Color(0xFF0E0608), border = Color(0xFF4A2326), onClick = { open(CHANNEL) }) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(58.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawCircle(C.s3, style = Stroke(3.dp.toPx()))
+                        drawArc(Brush.sweepGradient(listOf(C.gold1, C.yt, C.gold2)), spin, 260f, false, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+                    }
+                    Image(painterResource(R.drawable.shahg), "SHAHG", Modifier.size(48.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    Box(Modifier.align(Alignment.BottomEnd).size(20.dp).clip(CircleShape).background(C.yt).border(2.dp, Color(0xFF1A0E12), CircleShape), contentAlignment = Alignment.Center) {
+                        Ico(I.PLAY, Color.White, 9.dp)
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("SHAHG on YouTube", color = C.ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                    Text("Free videos on AI tools, apps and ways to earn online", color = C.mute, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Slab(Modifier.fillMaxWidth(), top = Color(0xFFFF4545), bottom = C.yt, edge = C.ytEdge, border = Color.Transparent, radius = 14.dp, depth = 4.dp, onClick = { open(CHANNEL) }) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    Ico(I.PLAY, Color.White, 14.dp); Spacer(Modifier.width(8.dp))
+                    Text("Subscribe, it is free", color = Color.White, fontWeight = FontWeight.Black, fontSize = 14.5.sp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MadeBy(open: (String) -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(
+            Modifier.clip(RoundedCornerShape(30.dp)).background(C.s1).border(1.dp, C.line, RoundedCornerShape(30.dp)).clickable { open(CHANNEL) }.padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(painterResource(R.drawable.shahg), null, Modifier.size(22.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+            Spacer(Modifier.width(8.dp))
+            Text("Made by ", color = C.mute, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+            Text("SHAHG", color = C.gold2, fontSize = 12.5.sp, fontWeight = FontWeight.Black)
+            Text("  ·  Free and open source", color = C.mute, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/ui/Servers.kt =====
+package com.yourvpn.app.ui
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.yourvpn.app.ListState
+import com.yourvpn.app.Prefs
+import com.yourvpn.app.Server
+import com.yourvpn.app.Source
+import com.yourvpn.app.speedText
+
+@Composable
+fun ServersScreen(
+    list: ListState, current: String?,
+    onBack: () -> Unit, onPick: (Server) -> Unit, onRefresh: () -> Unit,
+    onImport: () -> Unit, onPaste: () -> Unit, onDelete: (Server) -> Unit,
+) {
+    var tab by rememberSaveable { mutableStateOf("all") }
+    var q by rememberSaveable { mutableStateOf("") }
+    var favs by remember { mutableStateOf(Prefs.favs) }
+
+    val shown = remember(list.servers, tab, q, favs) {
+        list.servers.filter { s ->
+            (tab == "all" || (tab == "fav" && s.id in favs) || s.source.name == tab) &&
+                (q.isBlank() || s.country.contains(q, true) || s.name.contains(q, true) || s.cc.equals(q, true))
+        }.sortedWith(compareByDescending<Server> { it.id in favs }.thenBy { it.source.ordinal })
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // ---- sar ----
+        Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Slab(radius = 15.dp, depth = 4.dp, onClick = onBack) { Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Ico(I.BACK, C.ink2, 20.dp) } }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Pick a server", color = C.ink, fontSize = 20.sp, fontWeight = FontWeight.Black)
+                Text("${list.servers.size} free servers from ${list.counts.size} sources", color = C.mute, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            val inf = rememberInfiniteTransition(label = "r")
+            val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "s")
+            Slab(radius = 15.dp, depth = 4.dp, onClick = onRefresh) {
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Ico(I.REFRESH, C.gold2, 20.dp, if (list.loading) Modifier.rotate(spin) else Modifier) }
+            }
+        }
+
+        // ---- talash ----
+        Slab(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp), top = C.s1, bottom = C.s1, radius = 16.dp, depth = 3.dp) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                Ico(I.SEARCH, C.mute, 18.dp)
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.weight(1f)) {
+                    if (q.isEmpty()) Text("Search a country", color = C.dim, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    BasicTextField(q, { q = it }, singleLine = true, cursorBrush = SolidColor(C.gold2),
+                        textStyle = TextStyle(color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Bold), modifier = Modifier.fillMaxWidth())
+                }
+                if (q.isNotEmpty()) Ico(I.CLOSE, C.mute, 16.dp, Modifier.clickable { q = "" })
+            }
+        }
+
+        // ---- source ke chips ----
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TabChip("All", list.servers.size, tab == "all", C.gold2) { tab = "all" }
+            TabChip("Favorites", favs.size, tab == "fav", C.gold2) { tab = "fav" }
+            Source.entries.forEach { s -> TabChip(s.label, list.counts[s] ?: 0, tab == s.name, srcColor(s)) { tab = s.name } }
+        }
+
+        LazyColumn(contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 30.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // ghaltiyan
+            list.errors.forEach { (src, msg) ->
+                if (tab == "all" || tab == src.name) item(key = "e" + src.name) {
+                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(C.red2.copy(alpha = .1f)).border(1.dp, C.red2.copy(alpha = .35f), RoundedCornerShape(14.dp)).padding(12.dp)) {
+                        Text("$msg. Tap the refresh button to try again.", color = C.red1, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (tab == "all" || tab == Source.MINE.name) item(key = "imp") {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Slab(Modifier.weight(1f), top = Color(0xFF123526), bottom = Color(0xFF0C2419), edge = Color(0xFF04140D), border = C.green2.copy(alpha = .35f), radius = 16.dp, depth = 5.dp, onClick = onImport) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Ico(I.FILE, C.green1, 18.dp); Spacer(Modifier.width(8.dp))
+                            Column { Text("Add a file", color = C.ink, fontWeight = FontWeight.Black, fontSize = 13.5.sp); Text(".ovpn or WireGuard .conf", color = C.mute, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                    Slab(Modifier.weight(1f), radius = 16.dp, depth = 5.dp, onClick = onPaste) {
+                        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Ico(I.CODE, C.gold2, 18.dp); Spacer(Modifier.width(8.dp))
+                            Column { Text("Paste a config", color = C.ink, fontWeight = FontWeight.Black, fontSize = 13.5.sp); Text("From any free provider", color = C.mute, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                        }
+                    }
+                }
+            }
+            if (list.loading && list.servers.size <= 1) item(key = "load") {
+                Text("Loading free servers from VPN Gate and VPNBook…", color = C.mute, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
+            }
+            if (!list.loading && shown.isEmpty()) item(key = "none") {
+                Text(if (tab == "fav") "Tap the star on any server to keep it here." else "Nothing here yet.", color = C.mute, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(8.dp))
+            }
+            items(shown, key = { it.id }) { s ->
+                ServerRow(s, s.id == current, s.id in favs,
+                    onPick = { onPick(s) },
+                    onFav = { favs = if (s.id in favs) favs - s.id else favs + s.id; Prefs.favs = favs },
+                    onDelete = if (s.source == Source.MINE) ({ onDelete(s) }) else null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TabChip(label: String, n: Int, on: Boolean, col: Color, click: () -> Unit) {
+    Slab(top = if (on) col else C.s2, bottom = if (on) col.copy(alpha = .8f) else C.s1, edge = if (on) col.copy(alpha = .45f) else C.edge,
+        border = if (on) Color.Transparent else C.line, radius = 13.dp, depth = 4.dp, onClick = click) {
+        Row(Modifier.padding(horizontal = 13.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, color = if (on) Color(0xFF14110A) else C.ink2, fontWeight = FontWeight.Black, fontSize = 13.sp)
+            Spacer(Modifier.width(6.dp))
+            Text("$n", color = if (on) Color(0xFF14110A).copy(alpha = .7f) else C.dim, fontWeight = FontWeight.Black, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun ServerRow(s: Server, on: Boolean, fav: Boolean, onPick: () -> Unit, onFav: () -> Unit, onDelete: (() -> Unit)?) {
+    Slab(Modifier.fillMaxWidth(), top = if (on) Color(0xFF1C2E28) else C.s2, bottom = if (on) Color(0xFF12201B) else C.s1,
+        border = if (on) C.green2.copy(alpha = .6f) else C.line, radius = 18.dp, depth = 5.dp, onClick = onPick) {
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            ServerFlag(s, 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(s.country, color = C.ink, fontSize = 15.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Pill(s.source.short, srcColor(s.source))
+                    Spacer(Modifier.width(6.dp))
+                    val info = listOfNotNull(
+                        s.name.takeIf { s.source != Source.WARP },
+                        speedText(s.speedBps).takeIf { it.isNotEmpty() },
+                        if (s.ping > 0) "${s.ping} ms" else null,
+                        if (s.source == Source.WARP) "WireGuard, unlimited" else null,
+                    ).joinToString("  ·  ")
+                    Text(info, color = C.mute, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            if (on) { Box(Modifier.size(24.dp).clip(RoundedCornerShape(8.dp)).background(C.green2), contentAlignment = Alignment.Center) { Ico(I.CHECK, Color(0xFF032417), 14.dp) }; Spacer(Modifier.width(8.dp)) }
+            Bars(s.bars, if (s.bars >= 3) C.green2 else if (s.bars == 2) C.gold2 else C.red2)
+            Spacer(Modifier.width(10.dp))
+            if (onDelete != null) Ico(I.TRASH, C.red1, 20.dp, Modifier.clickable { onDelete() }.padding(2.dp))
+            else Ico(if (fav) I.STAR_ON else I.STAR, if (fav) C.gold2 else C.dim, 22.dp, Modifier.clickable { onFav() }.padding(2.dp))
+        }
+    }
+}
+
+===== FILE: main/src/yourvpn/java/com/yourvpn/app/ui/Theme.kt =====
+package com.yourvpn.app.ui
+
+import androidx.compose.ui.graphics.Color
+
+// YOUR VPN ke rang: gehra raat jaisa peecha, sunehra (band), neela (jur raha), hara (mehfooz). Jamni koi nahi.
+object C {
+    val bg = Color(0xFF070B14)
+    val bg2 = Color(0xFF0B1222)
+    val s1 = Color(0xFF111A2E)
+    val s2 = Color(0xFF17223A)
+    val s3 = Color(0xFF1E2B47)
+    val edge = Color(0xFF05080F)
+    val line = Color(0xFF243352)
+    val ink = Color(0xFFF4F7FF)
+    val ink2 = Color(0xFFCBD5EA)
+    val mute = Color(0xFF8D9BB8)
+    val dim = Color(0xFF5F6E8C)
+
+    val gold1 = Color(0xFFFFD45C)
+    val gold2 = Color(0xFFFFB21E)
+    val gold3 = Color(0xFFE08A00)
+    val goldEdge = Color(0xFF8A5200)
+
+    val green1 = Color(0xFF4DF0B4)
+    val green2 = Color(0xFF16C98A)
+    val green3 = Color(0xFF0A9566)
+    val greenEdge = Color(0xFF04563A)
+
+    val blue1 = Color(0xFF7CC4FF)
+    val blue2 = Color(0xFF3D94FF)
+    val blue3 = Color(0xFF1F63D6)
+    val blueEdge = Color(0xFF0D357A)
+
+    val red1 = Color(0xFFFF8A94)
+    val red2 = Color(0xFFFF4D5E)
+    val red3 = Color(0xFFD62A3D)
+    val redEdge = Color(0xFF7A1220)
+
+    val yt = Color(0xFFFF2D2D)
+    val ytEdge = Color(0xFF8E0E0E)
+    val cyan = Color(0xFF2DE2E6)
+}
+
+// Har source ka apna rang
+fun srcColor(s: com.yourvpn.app.Source): Color = when (s) {
+    com.yourvpn.app.Source.VPNGATE -> C.blue2
+    com.yourvpn.app.Source.VPNBOOK -> C.cyan
+    com.yourvpn.app.Source.WARP -> C.gold2
+    com.yourvpn.app.Source.MINE -> C.green2
+}
+
+===== FILE: main/src/yourvpn/java/de/blinkt/openvpn/activities/LogWindow.java =====
+/*
+ * Copyright (c) 2012-2026 Arne Schwabe
+ * Distributed under the GNU GPL v2 with additional terms. For full terms see the file doc/LICENSE.txt
+ */
+
+package de.blinkt.openvpn.activities;
+
+/* Class to avoid constructing class name with strings in LaunchVPN with ComponentName */
+public class LogWindow extends NotImplemented {
+}
+
+===== FILE: main/src/yourvpn/java/de/blinkt/openvpn/activities/NotImplemented.java =====
+package de.blinkt.openvpn.activities;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.widget.Toast;
+
+public class NotImplemented extends Activity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Toast.makeText(this, "Not implemented", Toast.LENGTH_LONG).show();
+        finish();
+    }
+}
+
+===== FILE: main/src/yourvpn/java/de/blinkt/openvpn/core/ProfileEncryption.java =====
+/*
+ * Copyright (c) 2012-2022 Arne Schwabe
+ * Distributed under the GNU GPL v2 with additional terms. For full terms see the file doc/LICENSE.txt
+ */
+
+package de.blinkt.openvpn.core;
+
+import android.content.Context;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+
+/* Dummy class that supports no encryption */
+class ProfileEncryption {
+    static void initMasterCryptAlias(Context context)
+    {
+
+    }
+
+    static boolean encryptionEnabled()
+    {
+        return false;
+    }
+
+    static FileInputStream getEncryptedVpInput(Context context, File file) throws GeneralSecurityException, IOException {
+        throw new GeneralSecurityException("encryption of file not supported in this build");
+    }
+
+    static FileOutputStream getEncryptedVpOutput(Context context, File file) throws GeneralSecurityException, IOException {
+        throw new GeneralSecurityException("encryption of file not supported in this build");
+    }
+
+
+}
+
+===== FILE: main/src/yourvpn/res/drawable/ic_yv_bg.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <gradient android:angle="270" android:startColor="#17223A" android:endColor="#070B14" />
+</shape>
+
+===== FILE: main/src/yourvpn/res/drawable/ic_yv_fg.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- kinari (3D) -->
+    <path android:fillColor="#8A5200" android:pathData="M54,30 L76,39 C76,62 66,73 54,81 C42,73 32,62 32,39 Z" />
+    <!-- satah -->
+    <path android:pathData="M54,27 L76,36 C76,59 66,70 54,78 C42,70 32,59 32,36 Z">
+        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
+            <gradient android:type="linear" android:startX="32" android:startY="27" android:endX="76" android:endY="78"
+                android:startColor="#FFD45C" android:centerColor="#FFB21E" android:endColor="#E08A00" />
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#2A1A00" android:strokeWidth="6" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M44,42 L54,53 L64,42 M54,53 L54,65" />
+</vector>
+
+===== FILE: main/src/yourvpn/res/mipmap-anydpi-v26/ic_yv.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_yv_bg" />
+    <foreground android:drawable="@drawable/ic_yv_fg" />
+    <monochrome android:drawable="@drawable/ic_yv_fg" />
+</adaptive-icon>
+
+===== FILE: main/src/yourvpn/res/values/attrs.xml =====
+<?xml version="1.0" encoding="UTF-8" ?>
+<resources>
+    <!-- allows to share the vector graphics with ui build, a little bit hacky... -->
+    <attr name="colorControlNormal" format="color" />
+</resources>
+
+===== FILE: main/src/yourvpn/res/values/styles.xml =====
+<?xml version="1.0" encoding="utf-8"?><!--
+  ~ Copyright (c) 2012-2016 Arne Schwabe
+  ~ Distributed under the GNU GPL v2 with additional terms. For full terms see the file doc/LICENSE.txt
+  -->
+
+<resources>
+
+    <style name="blinkt.baseTheme" parent="android:Theme.DeviceDefault.Light" />
+
+    <style name="blinkt.dialog" parent="android:Theme.DeviceDefault.Light.Dialog" />
+
+
+    <style name="Theme.CreateShortCut" parent="android:Theme.DeviceDefault.DialogWhenLarge" />
+
+    <style name="blinkt" parent="blinkt.baseTheme" />
+
+</resources>
+
+===== FILE: main/src/yourvpn/res/values/yv.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="yv_app_name">YOUR VPN</string>
+    <color name="yv_bg">#070B14</color>
+    <style name="YvTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/yv_bg</item>
+        <item name="android:statusBarColor">@color/yv_bg</item>
+        <item name="android:navigationBarColor">@color/yv_bg</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+
+===== FILE: main/src/yourvpn/res/xml/yv_network.xml =====
+<?xml version="1.0" encoding="utf-8"?>
+<!-- VPN Gate ki list sirf http par milti hai -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">vpngate.net</domain>
+    </domain-config>
+</network-security-config>
+
+===== PATCH: changes to ics-openvpn itself (git diff, apply on commit 660901c) =====
+diff --git a/gradle.properties b/gradle.properties
+index 24ec2c4..ae05746 100644
+--- a/gradle.properties
++++ b/gradle.properties
+@@ -5,3 +5,7 @@
+ 
+ android.nonTransitiveRClass=false
+ android.usesSdkInManifest.disallowed=true
++
++# YOUR VPN: Compose + native build ko zyada memory chahiye
++org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8
++kotlin.daemon.jvmargs=-Xmx4g
+diff --git a/gradle/wrapper/gradle-wrapper.properties b/gradle/wrapper/gradle-wrapper.properties
+index b2ce79c..8039fe6 100644
+--- a/gradle/wrapper/gradle-wrapper.properties
++++ b/gradle/wrapper/gradle-wrapper.properties
+@@ -1,6 +1,6 @@
+ #Tue Jul 23 16:10:00 CEST 2024
+ distributionBase=GRADLE_USER_HOME
+ distributionPath=wrapper/dists
+-distributionUrl=https\://services.gradle.org/distributions/gradle-9.7.1-bin.zip
++distributionUrl=https\://services.gradle.org/distributions/gradle-9.8.1-bin.zip
+ zipStoreBase=GRADLE_USER_HOME
+ zipStorePath=wrapper/dists
+diff --git a/main/build.gradle.kts b/main/build.gradle.kts
+index 800ac16..4661cfb 100644
+--- a/main/build.gradle.kts
++++ b/main/build.gradle.kts
+@@ -9,6 +9,8 @@ import org.gradle.api.tasks.TaskProvider
+ 
+ plugins {
+     alias(libs.plugins.android.application)
++    // YOUR VPN ka UI Jetpack Compose mein
++    id("org.jetbrains.kotlin.plugin.compose") version "2.4.10"
+ }
+ 
+ fun obtainTestBuildType(): String {
+@@ -24,13 +26,14 @@ android {
+     buildFeatures {
+         aidl = true
+         buildConfig = true
++        compose = true
+     }
+     namespace = "de.blinkt.openvpn"
+     compileSdk = 37
+     //compileSdkPreview = "UpsideDownCake"
+ 
+     // Also update runcoverity.sh
+-    ndkVersion = "30.0.14904198"
++    ndkVersion = "29.0.14206865"
+ 
+     defaultConfig {
+         minSdk = 23
+@@ -40,7 +43,7 @@ android {
+         versionName = "0.7.69"
+         externalNativeBuild {
+             cmake {
+-                //arguments+= "-DCMAKE_VERBOSE_MAKEFILE=1"
++                arguments += "-DNO_OVPN3=ON"
+             }
+         }
+     }
+@@ -64,6 +67,8 @@ android {
+ 
+         create("skeleton") {}
+ 
++        create("yourvpn") {}
++
+         getByName("debug") {}
+ 
+         getByName("release") {}
+@@ -122,6 +127,15 @@ android {
+             dimension = "implementation"
+         }
+ 
++        // YOUR VPN: OpenVPN 2 engine + apna Compose UI + WireGuard (Cloudflare WARP)
++        create("yourvpn") {
++            dimension = "implementation"
++            applicationId = "com.yourvpn.app"
++            versionCode = 1
++            versionName = "1.0.0"
++            minSdk = 24
++        }
++
+         create("ovpn23") {
+             dimension = "ovpnimpl"
+             buildConfigField("boolean", "openvpn3", "true")
+@@ -258,7 +272,13 @@ fun registerGenSwigTask(variantName: String, variantDirName: String): TaskProvid
+ }
+ 
+ androidComponents {
++    // Sirf wahi variant banao jo chahiye (ui + openvpn3 ko swig chahiye)
++    beforeVariants(selector().all()) { v ->
++        val f = v.productFlavors.toMap()
++        if (f["implementation"] == "yourvpn" && f["ovpnimpl"] != "ovpn2") v.enable = false
++    }
+     onVariants(selector().all()) { variant ->
++        if (!variant.name.startsWith("ui")) return@onVariants
+         val execTask = registerGenSwigTask(variant.name, variant.name.replace("-", "/"))
+         variant.sources.java?.addGeneratedSourceDirectory(execTask, GenerateSwigTask::outputDir)
+     }
+@@ -287,6 +307,16 @@ dependencies {
+     uiImplementation(libs.mpandroidchart)
+     uiImplementation(libs.square.okhttp)
+ 
++    // YOUR VPN
++    add("yourvpnImplementation", platform("androidx.compose:compose-bom:2026.06.01"))
++    add("yourvpnImplementation", "androidx.compose.ui:ui")
++    add("yourvpnImplementation", "androidx.compose.foundation:foundation")
++    add("yourvpnImplementation", "androidx.compose.animation:animation")
++    add("yourvpnImplementation", "androidx.compose.material3:material3")
++    add("yourvpnImplementation", "androidx.activity:activity-compose:1.13.0")
++    add("yourvpnImplementation", "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
++    add("yourvpnImplementation", "com.wireguard.android:tunnel:1.0.20260102")
++
+     testImplementation(libs.androidx.test.core)
+     testImplementation(libs.junit)
+     testImplementation(libs.kotlin)
+diff --git a/main/src/main/cpp/CMakeLists.txt b/main/src/main/cpp/CMakeLists.txt
+index 37aefa3..e2e12e8 100644
+--- a/main/src/main/cpp/CMakeLists.txt
++++ b/main/src/main/cpp/CMakeLists.txt
+@@ -41,7 +41,7 @@ endif()
+ 
+     # Super hacky way to determine flavour
+ #-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=/Users/arne/software/icsopenvpn/main/build/intermediates/cmake/normal/debug/obj/arm64-v8a
+-if (NOT ${CMAKE_LIBRARY_OUTPUT_DIRECTORY} MATCHES "build/intermediates/cmake/.*skeleton.*/")
++if (NOT NO_OVPN3)
+     FIND_PACKAGE(SWIG 3.0 REQUIRED)
+ 
+     add_custom_command(OUTPUT "ovpncli_wrap.cxx"
+@@ -118,7 +118,7 @@ target_link_libraries(ovpnutil log)
+ add_library(osslutil SHARED ovpnutil/osslutil.cpp)
+ target_link_libraries(osslutil log crypto ssl)
+ 
+-if (NOT ${CMAKE_LIBRARY_OUTPUT_DIRECTORY} MATCHES "build/intermediates/cmake/.*skeleton.*/")
++if (TRUE)
+     add_library(osslspeedtest SHARED ovpnutil/sslspeed.c)
+     target_link_libraries(osslspeedtest log crypto ssl)
+ else ()
