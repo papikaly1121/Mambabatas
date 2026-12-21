@@ -10,6 +10,11 @@ data class ProcessedPayload(
     val appliedFixes: List<String>
 )
 
+private data class RawSegment(
+    val text: String,
+    val hadBlankLineTerminator: Boolean
+)
+
 object PayloadProcessor {
 
     private const val DEFAULT_UA =
@@ -42,9 +47,14 @@ object PayloadProcessor {
                 if (choices.isEmpty()) effectiveHost else choices.first()
             }
 
+        if (rotatedTemplate.contains("[rlb]", ignoreCase = true)) {
+            fixes += "Replaced [rlb] with Server IP/Host -> $effectiveHost"
+        }
+
         val expanded = rotatedTemplate
             .replace("[host_port]", "$effectiveHost:$activePort", ignoreCase = true)
             .replace("[host]", effectiveHost, ignoreCase = true)
+            .replace("[rlb]", effectiveHost, ignoreCase = true)
             .replace("[port]", activePort.toString(), ignoreCase = true)
             .replace("[sni]", server.obfs.ifBlank { effectiveHost }, ignoreCase = true)
             .replace("[ssh]", "$effectiveHost:$activePort", ignoreCase = true)
@@ -58,27 +68,45 @@ object PayloadProcessor {
             .replace("[cr]", "\r", ignoreCase = true)
             .replace("[lf]", "\n", ignoreCase = true)
 
+        val splitRegex = Regex("\\[(delay_split|instant_split|splitNoDelay|delay|split)]", RegexOption.IGNORE_CASE)
         val rawSegments = expanded
-            .split(Regex("\\[(delay_split|instant_split|splitNoDelay|delay|split)]", RegexOption.IGNORE_CASE))
-            .map { it.trimEnd() }
-            .filter { it.isNotEmpty() }
-            .ifEmpty { listOf("CONNECT $effectiveHost:$activePort HTTP/1.1\r\nHost: $effectiveHost\r\n\r\n") }
+            .split(splitRegex)
+            .mapNotNull { part ->
+                val norm = part.replace("\r\n", "\n").replace("\r", "\n")
+                val hasBlankEnd = norm.endsWith("\n\n") || Regex("\n[ \t]*\n[ \t]*$").containsMatchIn(norm)
+                val trimmed = norm.trim()
+                if (trimmed.isEmpty()) null else RawSegment(text = part, hadBlankLineTerminator = hasBlankEnd)
+            }
+            .ifEmpty {
+                listOf(
+                    RawSegment(
+                        text = "CONNECT $effectiveHost:$activePort HTTP/1.1\r\nHost: $effectiveHost\r\n\r\n",
+                        hadBlankLineTerminator = true
+                    )
+                )
+            }
 
         val shouldFixHeaders = autoReplaceFixed && payload.autoReplace
         val processedSegments = if (shouldFixHeaders) {
             rawSegments.mapIndexed { idx, seg ->
                 fixHttpHeaders(
-                    segment = seg,
+                    segment = seg.text,
                     targetHost = effectiveHost,
                     targetPort = activePort,
                     isLast = idx == rawSegments.lastIndex,
+                    hadBlankLineTerminator = seg.hadBlankLineTerminator,
                     fixes = fixes
                 )
             }
         } else {
             rawSegments.mapIndexed { idx, seg ->
-                val normalized = seg.replace("\r\n", "\n").replace("\r", "\n").replace("\n", "\r\n")
-                if (idx == rawSegments.lastIndex && !normalized.endsWith("\r\n\r\n")) {
+                val normalized = seg.text
+                    .replace("\r\n", "\n")
+                    .replace("\r", "\n")
+                    .trimEnd('\n')
+                    .replace("\n", "\r\n")
+                val isLast = idx == rawSegments.lastIndex
+                if (isLast || seg.hadBlankLineTerminator) {
                     normalized.trimEnd('\r', '\n') + "\r\n\r\n"
                 } else {
                     normalized
@@ -102,6 +130,7 @@ object PayloadProcessor {
         targetHost: String,
         targetPort: Int,
         isLast: Boolean,
+        hadBlankLineTerminator: Boolean,
         fixes: MutableList<String>
     ): String {
         val rawLines = segment
@@ -174,12 +203,12 @@ object PayloadProcessor {
                 headers["Connection"] = "Upgrade"
                 fixes += "Fixed Connection: Upgrade for WebSocket"
             }
-        } else if (!headers.containsKey("Connection")) {
+        } else if (isLast && !headers.containsKey("Connection")) {
             headers["Connection"] = "Keep-Alive"
             fixes += "Normalized Connection: Keep-Alive"
         }
 
-        if (!headers.containsKey("User-Agent") || headers["User-Agent"].isNullOrBlank()) {
+        if (isLast && (!headers.containsKey("User-Agent") || headers["User-Agent"].isNullOrBlank())) {
             headers["User-Agent"] = DEFAULT_UA
             fixes += "Injected valid User-Agent header"
         }
@@ -189,7 +218,7 @@ object PayloadProcessor {
         for ((k, v) in headers) {
             sb.append(k).append(": ").append(v).append("\r\n")
         }
-        if (isLast) {
+        if (isLast || hadBlankLineTerminator) {
             sb.append("\r\n")
             fixes += "Ensured double CRLF header terminator"
         }

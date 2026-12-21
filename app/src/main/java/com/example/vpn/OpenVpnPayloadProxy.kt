@@ -176,10 +176,46 @@ class OpenVpnPayloadProxy(
                 }
 
                 sock.soTimeout = 10000
-                val response = readHttpHeaderBlock(sock.getInputStream())
-                val statusLine = response.lineSequence().firstOrNull().orEmpty().trim()
-                val statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
-                TrpLogStore.payload("Remote proxy/server response: ${statusLine.ifBlank { "<EOF>" }}")
+                val sockIn = sock.getInputStream()
+                var response = readHttpHeaderBlock(sockIn)
+                var statusLine = response.lineSequence().firstOrNull().orEmpty().trim()
+                var statusCode = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+                var statusReason = statusLine.split(" ", limit = 3).getOrNull(2).orEmpty().trim()
+                TrpLogStore.payload(
+                    if (statusCode != null && statusReason.isNotBlank()) {
+                        "Status: $statusCode ($statusReason)"
+                    } else {
+                        "Remote proxy/server response: ${statusLine.ifBlank { "<EOF>" }}"
+                    }
+                )
+
+                // For split HTTP/WS payloads (e.g. GET /cdn-cgi -> 301, then ACL / -> 101/200),
+                // drain any Content-Length body on an intermediate 3xx response and check for the follow-up header.
+                if (processed.segments.size > 1 && statusCode != null && statusCode in 300..399) {
+                    val contentLength = extractContentLength(response)
+                    if (contentLength > 0 && contentLength <= 65536) {
+                        drainExactBytes(sockIn, contentLength)
+                    }
+                    runCatching {
+                        sock.soTimeout = 1500
+                        val nextResponse = readHttpHeaderBlock(sockIn)
+                        if (nextResponse.startsWith("HTTP/")) {
+                            val nextLine = nextResponse.lineSequence().firstOrNull().orEmpty().trim()
+                            val nextCode = nextLine.split(" ").getOrNull(1)?.toIntOrNull()
+                            val nextReason = nextLine.split(" ", limit = 3).getOrNull(2).orEmpty().trim()
+                            if (nextCode != null) {
+                                statusLine = nextLine
+                                statusCode = nextCode
+                                statusReason = nextReason
+                                TrpLogStore.payload(
+                                    if (nextReason.isNotBlank()) "Status: $nextCode ($nextReason)"
+                                    else "Remote proxy/server response: $nextLine"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (statusCode == null || statusCode >= 400) {
                     val errReply = if (statusLine.startsWith("HTTP/")) {
                         "$statusLine\r\n\r\n"
@@ -251,6 +287,25 @@ class OpenVpnPayloadProxy(
             if (n == -1) break
             out.write(buf, 0, n)
             out.flush()
+        }
+    }
+
+    private fun extractContentLength(headers: String): Int {
+        return headers.lineSequence()
+            .firstOrNull { it.trimStart().startsWith("Content-Length:", ignoreCase = true) }
+            ?.substringAfter(':')
+            ?.trim()
+            ?.toIntOrNull()
+            ?: 0
+    }
+
+    private fun drainExactBytes(inp: InputStream, count: Int) {
+        var remaining = count
+        val discard = ByteArray(minOf(count, 4096))
+        while (remaining > 0) {
+            val n = inp.read(discard, 0, minOf(remaining, discard.size))
+            if (n <= 0) break
+            remaining -= n
         }
     }
 

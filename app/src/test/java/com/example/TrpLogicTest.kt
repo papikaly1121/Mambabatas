@@ -203,4 +203,43 @@ class TrpLogicTest {
         val alreadyMutable = com.example.vpn.PendingIntentCompatFix.ensureMutabilityFlag(flagMutable or flagUpdateCurrent)
         assertEquals(flagMutable or flagUpdateCurrent, alreadyMutable)
     }
+
+    @Test
+    fun `payload processor replaces rlb with server ip and fixes split cdn-cgi websocket payload`() {
+        val server = ServerProfile(
+            id = "s5",
+            name = "WS-Server1",
+            hostExpression = "203.0.113.10",
+            serverProtocol = ServerProtocol.OVPN_TCP,
+            port2 = 80
+        )
+        val payload = PayloadProfile(
+            id = "p5",
+            name = "CDN Split RLB",
+            protocol = PayloadProtocol.HTTP_INJECT_WS,
+            template = "GET /cdn-cgi HTTP/1.1 [lf]Host: video.pscp.tv[lf][lf][split]ACL / HTTP/1.1 [lf]Host: [rlb][crlf]Connection:[lf]Upgrade: Websocket[lf][lf]",
+            autoReplace = true
+        )
+
+        val processed = PayloadProcessor.processPayload(
+            payload = payload,
+            server = server,
+            activeHost = "203.0.113.10",
+            activePort = 80,
+            autoReplaceFixed = true
+        )
+
+        assertEquals(2, processed.segments.size)
+        assertEquals(
+            "GET /cdn-cgi HTTP/1.1\r\nHost: video.pscp.tv\r\n\r\n",
+            processed.segments[0]
+        )
+        assertTrue(processed.segments[1].startsWith("ACL / HTTP/1.1\r\n"))
+        assertTrue(processed.segments[1].contains("Host: 203.0.113.10\r\n"))
+        assertFalse(processed.segments[1].contains("[rlb]", ignoreCase = true))
+        assertTrue(processed.segments[1].contains("Connection: Upgrade\r\n"))
+        assertTrue(processed.segments[1].contains("Upgrade: Websocket\r\n"))
+        assertTrue(processed.segments[1].endsWith("\r\n\r\n"))
+        assertTrue(processed.appliedFixes.any { it.contains("[rlb]") })
+    }
 }
